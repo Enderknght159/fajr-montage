@@ -218,9 +218,14 @@ All layout math is integer ticks (`Time` base 254016000000 ticks/s). `frameTicks
    (`app.enableQE()`, `qe.project.getVideoTransitionByName("Cross Dissolve")`,
    `qeSeq.getVideoTrackAt(index)`, matching the QE clip by DOM start ticks,
    `qClip.addTransition(transition, atEnd, String(frames), "0", 0.5, true, true)`):
-   - `FM_INTRO` tail (intro → cardStart cut), `FM_CARD_START` tail (card fades out),
-   - `FM_OVERLAY` head and tail (fade in after the front card, fade out before the end card),
-   - `FM_CARD_END` head (fade in) and tail (end card → outro cut; only when an outro exists).
+   - `FM_CARD_START` **head** (intro × cardStart: attached between the two adjacent clips) and
+     **tail** (cardStart × gap),
+   - `FM_OVERLAY` head (gap × overlay) and tail (overlay × gap),
+   - `FM_CARD_END` head (gap × endCard) and tail (endCard × outro cut; only when an outro exists).
+   Nothing is added on `FM_INTRO` (head or tail) or on `FM_OUTRO` (head or tail): no transition
+   before the intro and none after the outro. (A tail transition on `FM_INTRO` made Premiere
+   squeeze it before the cut, which looked like a fade to empty instead of a dissolve between
+   intro and first card — live XML confirmed it and it was replaced by the cardStart head one.)
    Each spot is conditional on the participating blocks existing and `transitionFrames > 0`.
    Missing QE/transition → warning `TRANSITIONS_UNAVAILABLE` / `TRANSITION_UNAVAILABLE`; an
    `addTransition` failure → warning `TRANSITION_FAILED`; every spot is reported in

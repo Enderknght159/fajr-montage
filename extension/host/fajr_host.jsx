@@ -1814,13 +1814,14 @@ var FajrHost = (function () {
     }
 
     /*
-     * Adds Cross Dissolve transitions (~1 second, rounded to frames) at:
-     *   intro -> cardStart (tail of FM_INTRO),
-     *   end of cardStart (tail of FM_CARD_START),
-     *   start of overlay (head of FM_OVERLAY),
-     *   end of overlay (tail of FM_OVERLAY),
-     *   start of end card (head of FM_CARD_END),
-     *   end card -> outro (tail of FM_CARD_END).
+     * Adds Cross Dissolve transitions (~1 second, rounded to frames) at exactly six spots:
+     *   intro * cardStart   (head of FM_CARD_START, between the two adjacent clips),
+     *   cardStart * gap     (tail of FM_CARD_START),
+     *   gap * overlay       (head of FM_OVERLAY),
+     *   overlay * gap       (tail of FM_OVERLAY),
+     *   gap * endCard       (head of FM_CARD_END),
+     *   endCard * outro     (tail of FM_CARD_END, between the two adjacent clips).
+     * Nothing is added before the intro or after the outro.
      * Failures never abort the layout; each one becomes a warning and a
      * { applied:false, error } entry in summary.transitions.
      */
@@ -1830,7 +1831,11 @@ var FajrHost = (function () {
         function want(tag, atEnd, label) {
             if (layout.frames > 0) { specs.push({ tag: tag, atEnd: atEnd, label: label }); }
         }
-        if (layout.intro && layout.cardStart) { want("FM_INTRO", true, "intro-to-cardStart"); }
+        /* Intro -> first card is added on the HEAD of FM_CARD_START (atEnd=false): this attaches
+           the transition between the two adjacent clips (intro outgoing + card incoming) instead
+           of a tail transition on FM_INTRO that Premiere squeezes before the cut (fade to empty).
+           Nothing is added to FM_INTRO's head/tail or FM_OUTRO's head/tail. */
+        if (layout.intro && layout.cardStart) { want("FM_CARD_START", false, "intro-to-cardStart"); }
         if (layout.cardStart) { want("FM_CARD_START", true, "cardStart-out"); }
         if (layout.overlay) { want("FM_OVERLAY", false, "overlay-in"); want("FM_OVERLAY", true, "overlay-out"); }
         if (layout.cardEnd) { want("FM_CARD_END", false, "cardEnd-in"); if (layout.outro) { want("FM_CARD_END", true, "cardEnd-out"); } }

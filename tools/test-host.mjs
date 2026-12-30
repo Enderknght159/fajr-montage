@@ -1133,12 +1133,15 @@ test("arrangeSequence overlays the title blocks on the content and adds six Cros
   eq(s.endCardClamped, false);
   eq(s.layoutMode, "overlay-content");
 
-  /* six Cross Dissolve transitions, all 1 s (30 frames), applied through the QE DOM */
+  /* exactly six Cross Dissolve transitions, all 1 s (30 frames), applied through the QE DOM:
+     intro*cardStart, cardStart*gap, gap*overlay, overlay*gap, gap*cardEnd, cardEnd*outro.
+     Nothing on FM_INTRO (head or tail) and nothing on FM_OUTRO (head or tail). */
   eq(env.transitions.length, 6, "6 transitions added");
+  chk(env.transitions.every((t) => t.clipName !== "FM_INTRO" && t.clipName !== "FM_OUTRO"), "no transition attached to intro or outro");
   const byLabel = {};
   for (const t of env.transitions) { byLabel[[t.trackIndex, t.clipName, t.atEnd ? "end" : "start"].join("|")] = t; }
   const expectTrans = [
-    [3, "FM_INTRO", true], [3, "FM_CARD_START", true],
+    [3, "FM_CARD_START", false], [3, "FM_CARD_START", true],
     [2, "FM_OVERLAY", false], [2, "FM_OVERLAY", true],
     [3, "FM_CARD_END", false], [3, "FM_CARD_END", true],
   ];
