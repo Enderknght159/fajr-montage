@@ -112,8 +112,8 @@
   },
   "exportPreset": {
     "path": "library/presets/default.epr",
-    "status": "pending",
-    "note": "Placeholder: default.epr is added later by the preset worker; not created by build-library."
+    "status": "ready",
+    "note": "Bundled default H.264 preset (library/presets/default.epr); build-library does not create or overwrite it."
   },
   "subjects": [
     {

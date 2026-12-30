@@ -261,7 +261,7 @@ Shape read (v1.0.0, `library\library.json`):
 {
   "version": "1.0.0",
   "defaults": { "fps": 30, "introFrames": 317, "outroFrames": 256, "frontCardFrames": 150, "endCardFrames": 90 },
-  "exportPreset": { "path": "library/presets/default.epr", "status": "pending" },
+  "exportPreset": { "path": "library/presets/default.epr", "status": "ready" },
   "subjects": [ {
     "subjectKey": "tafsir", "generatorSubjectKey": "tafsir", "sequenceLabel": "تفسير",
     "hubName": "التفسير", "book": "كتاب تفسير آيات الأحكام",
@@ -326,7 +326,7 @@ with their Arabic message.
 * Not covered live: anything requiring a running Premiere Pro (see `HOST.md` live-test checklist):
   real `createSequence`/`arrangeSequence`/`exportSequence`, real folder dialog cancel/selection,
   `explorer.exe`, and the real `generator.ensureThumbnail` Canvas render inside CEP's Chromium.
-* `library/presets/default.epr` is not present in the repo yet (`status: "pending"`); with the real
-  library and no preset, `presetPath` is `''` and `exportLesson` stops with a clear Arabic error
-  until the preset is shipped or `config.exportPreset` is set.
+* `library/presets/default.epr` is bundled (`status: "ready"`). With a library whose preset is
+  missing, `presetPath` is `''` and `exportLesson` stops with a clear Arabic error until the preset
+  is shipped or `config.exportPreset` is set.
 * `canExport` ignores preset existence; the export action is where a missing preset is reported.

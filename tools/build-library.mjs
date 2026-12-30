@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env node
+#!/usr/bin/env node
 /* Fajr Montage — rebuild the self-contained asset library (library/) and resync the
    generator bundle (extension/js/vendor + extension/assets/generator) from the user's
    asset folder and fajr-hub. Idempotent: re-running only rewrites what changed.
@@ -320,8 +320,10 @@ export function buildLibrary({ assets = DEFAULT_ASSETS, hub = DEFAULT_HUB, force
     },
     exportPreset: {
       path: PRESET_REL,
-      status: 'pending',
-      note: 'Placeholder: default.epr is added later by the preset worker; not created by build-library.',
+      status: fs.existsSync(abs(PRESET_REL)) ? 'ready' : 'missing',
+      note: fs.existsSync(abs(PRESET_REL))
+        ? 'Bundled default H.264 preset (library/presets/default.epr); build-library does not create or overwrite it.'
+        : 'Run tools/build-templates.py to add library/presets/default.epr.',
     },
     subjects,
   };

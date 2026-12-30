@@ -119,8 +119,8 @@ node tools/test-library.mjs
 * `generator` — `name`, `version`, `source` (hub path), `vendor`, `api`, `assetsBase`,
   `fonts[]`, `plates{}` (6 keys, no usul), `baseImage`, `output` (1920x1080 `image/png`).
 * `hubData` — `path`, `generatedAt`, `counts` (days 325, active_days 247, lessons 748, sermons 62, fatwas 160).
-* `exportPreset` — `{ "path": "library/presets/default.epr", "status": "pending" }`. **Placeholder
-  only**; another worker adds the `.epr`, `build-library.mjs` never creates it.
+* `exportPreset` — `{ "path": "library/presets/default.epr", "status": "ready" }`. The `.epr` is
+  bundled by `tools/build-templates.py`; `build-library.mjs` never creates or overwrites it.
 * `subjects[]` — 7 entries: `subjectKey`, `generatorSubjectKey`, `sequenceLabel`, `hubName`,
   `book`, `overlay`, `logo`, `baseThumb` (or `null`), `intro`, `outro`, and the four frame counts.
 

@@ -75,7 +75,8 @@ test('library.json: metadata, versions and timing defaults', () => {
   assert.equal(lib.generator.api, GENERATOR_REL);
   assert.equal(lib.generator.assetsBase, 'extension/assets/generator');
   assert.equal(lib.exportPreset.path, 'library/presets/default.epr');
-  assert.equal(lib.exportPreset.status, 'pending');
+  assert.equal(lib.exportPreset.status, 'ready');
+  assert.ok(fs.existsSync(path.join(ROOT, 'library/presets/default.epr')), 'library/presets/default.epr must exist');
 
   assert.deepEqual(
     {
