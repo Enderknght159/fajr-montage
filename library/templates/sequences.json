@@ -1,0 +1,32 @@
+{
+  "sequences": [
+    {
+      "name": "_FM_TPL_تفسير",
+      "id": "c18754d7-1b0e-5af2-ba78-f15bdd4a764d"
+    },
+    {
+      "name": "_FM_TPL_حديث",
+      "id": "d1154a10-bd00-53da-8a5d-de1c8dbb93f1"
+    },
+    {
+      "name": "_FM_TPL_فقه",
+      "id": "8c785bed-cae3-5509-ad12-5b39c198077a"
+    },
+    {
+      "name": "_FM_TPL_مصطلح",
+      "id": "12b6c31b-3b94-5ae3-90ec-e697a1542d9a"
+    },
+    {
+      "name": "_FM_TPL_تصوف",
+      "id": "cd9b5638-9b48-508b-848f-c568cf91ce8f"
+    },
+    {
+      "name": "_FM_TPL_نحو",
+      "id": "42190a77-3c77-50eb-b328-fcd6db490b8b"
+    },
+    {
+      "name": "_FM_TPL_أصول",
+      "id": "41dbe07e-13d1-58a4-856a-09134f2809dc"
+    }
+  ]
+}
