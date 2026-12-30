@@ -324,8 +324,6 @@ test('cep: host bridge — JSX auto-load, ASCII temp JSON, ok/data and ok:false 
   const hostDir = tmpDir('cep-bridge-host');
   const hostJsx = path.join(hostDir, 'fajr_host.jsx');
   fs.writeFileSync(hostJsx, '// fake jsx\nvar FajrHost = {};\n', 'utf8');
-  useCep(appData, { hostScriptPath: hostJsx });
-
   const scriptLog = [];
   const seen = {};
   let jsxLoaded = false;
@@ -354,7 +352,9 @@ test('cep: host bridge — JSX auto-load, ASCII temp JSON, ok/data and ok:false 
       }, 0);
     }
   };
-  cep.configure({ cep: fakeCep });
+  /* Configure the fake CEP object together with the test appData paths in one step (a bare
+     cep.configure({cep}) would re-init paths to the real user profile/temp directory). */
+  useCep(appData, { hostScriptPath: hostJsx }, fakeCep);
 
   // First call: hostAnswered nothing → bridge loads the JSX and retries once.
   const ping = await cep.callHost('ping', {});

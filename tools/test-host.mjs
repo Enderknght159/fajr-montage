@@ -240,6 +240,7 @@ function makeEnv(cfg = {}) {
   class MFile {
     constructor(p) { this.path = String(p); this.encoding = ""; this._content = null; this._mode = null; }
     get exists() { return fs.existsSync(this.path); }
+    get length() { try { return fs.statSync(this.path).size; } catch (e) { return 0; } }
     get parent() { const d = path.dirname(this.path); return { exists: fs.existsSync(d) }; }
     open(mode) {
       this._mode = mode;
@@ -502,7 +503,11 @@ function makeEnv(cfg = {}) {
     exportAsMediaDirect(outputPath, presetPath, workAreaType) {
       env.calls.exportDirect.push({ outputPath, presetPath, workAreaType });
       if (env.cfg.exportThrows) { throw new Error("export crashed in mock"); }
-      if (env.cfg.exportResult === false) { return false; }
+      if (env.cfg.exportResult !== undefined) {
+        /* Explicit return override; writes the output file unless exportNoFile is set. */
+        if (!env.cfg.exportNoFile) { fs.writeFileSync(outputPath, "fake-media"); }
+        return env.cfg.exportResult;
+      }
       if (env.cfg.exportReturnsUndefined) { return undefined; }
       if (env.cfg.exportNoFile) { return true; }
       fs.writeFileSync(outputPath, "fake-media");
@@ -1999,6 +2004,39 @@ test("exportSequence reports readable errors for every failure mode", () => {
   eq(env.calls.exportDirect.length, 1);
 
   env = makeFixture({ cfg: { exportReturnsUndefined: true } });
+  r = callHost(env, "exportSequence", { sequenceName: "درس 1", outputPath: env.paths.output, presetPath: env.paths.preset });
+  eq(r.resp.error.code, "EXPORT_NO_OUTPUT");
+
+  /* Premiere 22.2 returns the string "No Error" on success (not true). */
+  env = makeFixture({ cfg: { exportResult: "No Error" } });
+  r = callHost(env, "exportSequence", { sequenceName: "درس 1", outputPath: env.paths.output, presetPath: env.paths.preset });
+  eq(r.resp.ok, true, JSON.stringify(r.resp));
+  chk(fs.existsSync(env.paths.output), "output written for No Error result");
+
+  env = makeFixture({ cfg: { exportResult: "  no error  " } });
+  r = callHost(env, "exportSequence", { sequenceName: "درس 1", outputPath: env.paths.output, presetPath: env.paths.preset });
+  eq(r.resp.ok, true, "case-insensitive/trimmed No Error accepted");
+
+  env = makeFixture({ cfg: { exportResult: "No Error", exportNoFile: true } });
+  r = callHost(env, "exportSequence", { sequenceName: "درس 1", outputPath: env.paths.output, presetPath: env.paths.preset });
+  eq(r.resp.error.code, "EXPORT_NO_OUTPUT");
+
+  env = makeFixture({ cfg: { exportResult: undefined } });
+  env.cfg.exportReturnsUndefined = true;
+  env.target.exportAsMediaDirect = function (outputPath, presetPath, workAreaType) {
+    env.calls.exportDirect.push({ outputPath, presetPath, workAreaType });
+    fs.writeFileSync(outputPath, "fake-media");
+    return undefined;
+  };
+  r = callHost(env, "exportSequence", { sequenceName: "درس 1", outputPath: env.paths.output, presetPath: env.paths.preset });
+  eq(r.resp.ok, true, "undefined return with a written file is accepted");
+
+  env = makeFixture({ cfg: { exportResult: "Disk Full" } });
+  r = callHost(env, "exportSequence", { sequenceName: "درس 1", outputPath: env.paths.output, presetPath: env.paths.preset });
+  eq(r.resp.error.code, "EXPORT_FAILED");
+  eq(r.resp.error.details.result, "Disk Full");
+
+  env = makeFixture({ cfg: { exportResult: 0 } });
   r = callHost(env, "exportSequence", { sequenceName: "درس 1", outputPath: env.paths.output, presetPath: env.paths.preset });
   eq(r.resp.error.code, "EXPORT_FAILED");
 

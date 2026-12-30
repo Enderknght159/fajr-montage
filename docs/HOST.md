@@ -273,8 +273,12 @@ Payload: `{ sequenceName, outputPath, presetPath, workAreaType?: 0 }` (`outputPa
 Calls `sequence.exportAsMediaDirect(outputPath, presetPath, workAreaType)` synchronously,
 measures wall time, and returns `data: { sequenceName, outputPath, elapsedSeconds,
 workAreaType }`. Errors: `SEQUENCE_NOT_FOUND`, `UNSUPPORTED_EXPORT`, `PRESET_NOT_FOUND`,
-`OUTPUT_DIR_MISSING`, `EXPORT_FAILED` (threw or returned false), `EXPORT_NO_OUTPUT` (returned
-true but the file does not exist), `INVALID_PAYLOAD`.
+`OUTPUT_DIR_MISSING`, `EXPORT_FAILED` (threw or returned an explicit failure value such as
+`false`, `0`, or an error string), `EXPORT_NO_OUTPUT` (returned success/no value but the output
+file is missing or empty), `INVALID_PAYLOAD`.
+Live Premiere 22.2 returns the string `"No Error"` on success (not `true`); the host accepts
+`true`, `1`, `"No Error"` (trimmed/case-insensitive), or `undefined`/`null`, and confirms the
+export by requiring the output file to exist with size > 0.
 
 ### `getSequenceSummary`
 Payload: `{ sequenceName, contentTrack?: 0, titleTrack?: 3, overlayTrack?: 2 }`.

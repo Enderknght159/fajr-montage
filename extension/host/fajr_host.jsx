@@ -2403,11 +2403,23 @@ var FajrHost = (function () {
         if (err !== null) {
             throw new FajrError("EXPORT_FAILED", "Premiere Pro raised an error while exporting the sequence: " + err, { sequenceName: sequenceName, outputPath: outputPath, elapsedSeconds: elapsed });
         }
-        if (res !== true && res !== 1) {
+        /* Live Premiere 22.2 returns the string "No Error" on a successful export instead of
+           true. Accept true / 1 / "No Error" (case-insensitive), and treat undefined/null as
+           inconclusive (judged by the output file below). Any other explicit value is a failure. */
+        var resType = typeof res;
+        var resOk = (res === true || res === 1);
+        if (resType === "string" && res.replace(/^\s+|\s+$/g, "").toLowerCase() === "no error") { resOk = true; }
+        if (res === undefined || res === null) { resOk = true; }
+        if (!resOk) {
             throw new FajrError("EXPORT_FAILED", "Premiere Pro did not export the sequence (exportAsMediaDirect returned " + String(res) + ").", { sequenceName: sequenceName, outputPath: outputPath, result: String(res), elapsedSeconds: elapsed });
         }
-        if (!fileOrFolderExists(outputPath)) {
-            throw new FajrError("EXPORT_NO_OUTPUT", "Premiere Pro reported success but no output file was written.", { sequenceName: sequenceName, outputPath: outputPath, elapsedSeconds: elapsed });
+        var outSize = -1;
+        try {
+            var outFile = new File(outputPath);
+            if (outFile.exists) { outSize = Number(outFile.length); }
+        } catch (eSize) { outSize = -1; }
+        if (!fileOrFolderExists(outputPath) || !(outSize > 0)) {
+            throw new FajrError("EXPORT_NO_OUTPUT", "Premiere Pro did not write a non-empty output file (exportAsMediaDirect returned " + String(res) + ").", { sequenceName: sequenceName, outputPath: outputPath, result: String(res), outputBytes: outSize, elapsedSeconds: elapsed });
         }
         return { sequenceName: safeStr(seq.name), outputPath: outputPath, elapsedSeconds: elapsed, workAreaType: workAreaType };
     }

@@ -203,7 +203,7 @@ response itself, so a flat `{ok:true, appVersion:…}` would also work. The real
 | `listSequences` | `{}` | 30000 | `activeSequenceName`, `sequences[]` (`name`, `id`, `isActive`, `arranged`, `hasManagedIntro`, `endSeconds`). |
 | `createSequence` | `{name, templatePath, templateName}` (+ optional `bins` only if the library defines it) | 90000 | Success is confirmed by re-listing and finding `name`; ~2 list attempts. |
 | `arrangeSequence` | see below | 240000 | `{summary, warnings}` (ignored beyond `ok`). |
-| `exportSequence` | `{sequenceName, outputPath: <ascii temp .mp4>, presetPath, workAreaType: 0}` | 0 (no timeout) | Success confirmed by the temp file existing with size > 0 (host returns `{sequenceName, outputPath, elapsedSeconds, workAreaType}`). |
+| `exportSequence` | `{sequenceName, outputPath: <ascii temp .mp4>, presetPath, workAreaType: 0}` | 0 (no timeout) | Host accepts `true`/`1`/`"No Error"` (Premiere 22.2 string success)/`undefined` as non-failure, then requires the temp file to exist with size > 0; returns `{sequenceName, outputPath, elapsedSeconds, workAreaType}`. Panel re-checks size > 0 before moving it to the final path. |
 
 `arrangeSequence` payload (all keys verified against the host's `actionArrangeSequence`):
 
