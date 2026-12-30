@@ -456,7 +456,7 @@ test('controller: naming, rows, statuses and dates from the bundled hub snapshot
   assert.equal(tafsir.key, '2026-12-13|tafsir|198|a');
   assert.equal(tafsir.sequenceName, '20261213 تفسير 198');
   assert.equal(tafsir.thumbFilename, 'التفسير_13-12-2026.png');
-  assert.equal(tafsir.thumbPath, path.join(cep.paths.cache, 'thumbs', '2026-12-13', 'التفسير_13-12-2026.png'));
+  assert.equal(tafsir.thumbPath, path.join(cep.paths.cache, 'thumbs-v2', '2026-12-13', 'التفسير_13-12-2026.png'));
   assert.equal(tafsir.thumbUrl, '');
   assert.equal(tafsir.exportDir, '');
   assert.equal(tafsir.exportPath, '');
@@ -713,7 +713,7 @@ test('controller: prepare → arrange → export full flow with fake host/genera
   assert.equal(row.arranged, false);
   assert.equal(row.exported, false);
   assert.equal(row.error, '');
-  const thumbPath = path.join(appData, 'cache', 'thumbs', '2026-12-30', 'التفسير_30-12-2026.png');
+  const thumbPath = path.join(appData, 'cache', 'thumbs-v2', '2026-12-30', 'التفسير_30-12-2026.png');
   assert.equal(row.thumbPath, thumbPath);
   assert.equal(fs.existsSync(thumbPath), true);
   assert.ok(row.thumbUrl.startsWith('file:///'));
@@ -724,7 +724,7 @@ test('controller: prepare → arrange → export full flow with fake host/genera
   assert.equal(genArgs.dateISO, '2026-12-30');
   // lesson has no book → the library subject's default book is passed (draws the subject's prebuilt plate)
   assert.equal(genArgs.bookTitle, 'كتاب التفسير');
-  assert.equal(genArgs.cacheDir, path.join(appData, 'cache', 'thumbs', '2026-12-30'));
+  assert.equal(genArgs.cacheDir, path.join(appData, 'cache', 'thumbs-v2', '2026-12-30'));
   const createCall = host.calls.find((c) => c.action === 'createSequence');
   assert.deepEqual(createCall.payload, {
     name: '20261230 تفسير 180',

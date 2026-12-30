@@ -185,6 +185,11 @@ test('vendor: classic script, no ESM syntax, matches the Hub source transform', 
   assert.ok(code.includes('module.exports = api;'));
   assert.ok(code.includes("'../../assets/generator/'"));
   assert.equal(code.includes("new URL('../../assets/', import.meta.url)"), false);
+  /* lesson pill: two explicit runs so parentheses always wrap the number (no mixed bidi run) */
+  assert.ok(code.includes('function drawLessonLabel(ctx, lessonNo, centerX, y)'), 'lesson label helper present');
+  assert.ok(code.includes('drawLessonLabel(ctx, lessonNo, layout.lesson.x, layout.lesson.y);'), 'plate lesson label uses helper');
+  assert.ok(code.includes('drawLessonLabel(ctx, lessonNumber, plate.lesson.x, plate.lesson.y);'), 'generic lesson label uses helper');
+  assert.equal(code.includes('fillText(`الدرس : ('), false, 'no single mixed RTL/LTR lesson label run left');
 
   const hubDir = process.env.FAJR_HUB || DEFAULT_HUB;
   const hubSrc = path.join(hubDir, 'assets', 'js', 'thumbnails.js');

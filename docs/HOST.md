@@ -130,34 +130,42 @@ Payload:
 {
   "sequenceName": "...", "subject": "...",
   "assets": { "introPath": "...", "outroPath": "...", "overlayPath": "...", "cardStartPath": "...", "cardEndPath": "..." },
-  "timing": { "introFrames": 30, "frontCardFrames": 15, "endCardFrames": 20, "outroFrames": 30, "fps": 30 },
+  "timing": { "introFrames": 317, "frontCardFrames": 150, "endCardFrames": 90, "outroFrames": 256, "fps": 30, "transitionFrames": 30 },
   "contentTrack": 0, "titleTrack": 3, "overlayTrack": 2,
   "bins": { "assets": "Fajr Montage Assets", "clips": "Fajr Montage", "templates": "Fajr Montage Templates" }
 }
 ```
 
-`data`: `{ summary: { sequenceName, subject, prefixSeconds, contentStartSeconds,
-contentEndSeconds, totalSeconds, frontCardStart, endCardStart, outroStart, contentClipCount,
-removedManaged, movedClips, fps, frameTicks, prefixTicks, contentSpanTicks, totalTicks,
-overlayTicks, introTicks, frontCardTicks, endCardTicks, outroTicks, oldPrefixTicks, deltaTicks,
-introClamped, outroClamped }, warnings: [ { code, message, details? } ] }`.
+`transitionFrames` is optional (default `round(fps * 1.0)` = 30 frames at 30 fps = 1 s;
+`0` disables transitions).
 
-#### Managed clip tags
-A clip is *managed* when its `TrackItem.name` is exactly one of these tags, or starts with the
-tag followed by one of the separators `space | - :`. The host always names managed clips with the
-bare tag:
+`data`: `{ summary: { sequenceName, subject, prefixSeconds, contentStartSeconds,
+contentEndSeconds, totalSeconds, frontCardStart, endCardStart, outroStart, introStart,
+overlayStartSeconds, contentClipCount, removedManaged, movedClips (always 0), transitionFrames,
+transitions: [ { label, tag, trackIndex, atEnd, frames, applied, error? } ], layoutMode
+("overlay-content"), fps, frameTicks, prefixTicks, contentSpanTicks, totalTicks, overlayTicks,
+introTicks, frontCardTicks, endCardTicks, outroTicks, oldPrefixTicks, deltaTicks (0),
+endCardClamped, introClamped, outroClamped }, warnings: [ { code, message, details? } ] }`.
+
+#### Layout (overlay-content) and managed clip tags
+Content is **never moved**: the recording keeps its position `[S, E]` on the content track.
+The title blocks sit on top of it. A clip is *managed* when its `TrackItem.name` is exactly one
+of these tags, or starts with the tag followed by one of the separators `space | - :`. The host
+always names managed clips with the bare tag:
 
 | Tag | Track (default) | Track name | Position (ticks) |
 | --- | --- | --- | --- |
-| `FM_INTRO` | title | V4 (index 3) | `0 .. introTicks` |
-| `FM_CARD_START` | title | V4 (index 3) | `introTicks .. prefixTicks` |
-| `FM_CARD_END` | title | V4 (index 3) | `prefixTicks + contentSpan .. + endCardTicks` |
-| `FM_OUTRO` | title | V4 (index 3) | after the end card .. `totalTicks` |
-| `FM_OVERLAY` | overlay | V3 (index 2) | `prefixTicks .. totalTicks - 1 frame` |
+| `FM_INTRO` | title | V4 (index 3) | `S .. S + introTicks` |
+| `FM_CARD_START` | title | V4 (index 3) | `S + introTicks .. S + prefixTicks` |
+| `FM_CARD_END` | title | V4 (index 3) | `E - endCardTicks .. E` (ends with the content) |
+| `FM_OUTRO` | title | V4 (index 3) | `outroStart .. totalTicks` (after the content, alone) |
+| `FM_OVERLAY` | overlay | V3 (index 2) | `S + prefixTicks .. E - endCardTicks` |
 
-`prefix = intro + frontCard`; `total = prefix + contentSpan + endCard + outro`.
-A block with zero frames is not placed; if the overlay span is `<= 0` no overlay is placed
-(`OVERLAY_SKIPPED`).
+`prefix = intro + frontCard` (the composite cover over the start of the content);
+`outroStart = max(E, endCardStart + endCardTicks)`; `total = outroStart + outro`.
+Zero-frame blocks are not placed. If the content is shorter than the title prefix plus the end
+card, `endCardStart` is clamped to `S + prefixTicks` (`END_CARD_CLAMPED`); if the overlay span
+(`endCardStart - (S + prefixTicks)`) is `<= 0`, no overlay is placed (`OVERLAY_SKIPPED`).
 
 #### Algorithm (idempotent, preserves manual edits and effects)
 All layout math is integer ticks (`Time` base 254016000000 ticks/s). `frameTicks` =
@@ -166,81 +174,63 @@ All layout math is integer ticks (`Time` base 254016000000 ticks/s). `frameTicks
 
 1. **Validate before mutating**: payload, sequence exists, track indices integers, in range and
    pairwise distinct (`INVALID_TRACKS`); `Track.overwriteClip` available on the title/overlay
-   tracks (`UNSUPPORTED_OVERWRITE`).
+   tracks (`UNSUPPORTED_OVERWRITE`); `timing.transitionFrames` integer >= 0 when present
+   (`INVALID_TIMING`).
 2. **Scan** every video and audio track: managed clips, non-managed clips on the content track
-   (S = min start, E = max end, span = E - S), and non-managed clips on the title/overlay
-   tracks (`TRACK_OCCUPIED`, nothing is removed in that case). No content clips on the content
-   track → `EMPTY_CONTENT`. `oldPrefixTicks` = summed duration of the managed `FM_INTRO` and
-   `FM_CARD_START` found on the title track.
+   (S = min start, E = max end), and non-managed clips on the title/overlay tracks
+   (`TRACK_OCCUPIED`, nothing removed in that case). No content clips on the content track →
+   `EMPTY_CONTENT`. `oldPrefixTicks` (legacy diagnostic) = summed duration of the managed
+   `FM_INTRO` / `FM_CARD_START` found on the title track; it is no longer used for shifting.
 3. **Assets** (`assets.introPath … cardEndPath`): existing project items are reused by
    normalised, case-insensitive media path. Otherwise `getOrImportMedia` tries, in order:
    (a) `project.importFiles([path], true, assetsBin, false)` into `bins.assets`; (b) the same
    file into `project.rootItem`, then `item.moveBin(assetsBin)`; (c) a forward-slash path
    variant into the root. After **each** attempt it polls for the project item (20 tries ×
-   200 ms via `$.sleep`) and does not trust `importFiles`' boolean alone (true may be
-   premature, false/undefined may still complete). `ASSET_MISSING` when the file does not
-   exist; `ASSET_IMPORT_FAILED` otherwise, with `details.reason` =
+   200 ms via `$.sleep`) and does not trust `importFiles`' boolean alone. `ASSET_MISSING` when
+   the file does not exist; `ASSET_IMPORT_FAILED` otherwise, with `details.reason` =
    `import-failed` | `import-exception` | `imported-item-not-found`, `details.attempts[]`,
-   `details.lastReturn` and `details.message`, and the panel message names the reason.
+   `details.lastReturn`, `details.message`; the panel message names the reason.
 4. **Prepare source in/out points** (project panel only, sequence still untouched):
    - stills (`cardStart`, `cardEnd`): `clearIn/OutPoint` to read the natural duration; if longer
-     than requested: `setInPoint(0, 4)` then `setOutPoint` to the requested ticks; if the still
-     is not longer, it is used as-is. Failure → `SET_OUTPOINT_FAILED` (sequence untouched).
-     This pass is only a pre-validation: the same `prepareStill` call is repeated for each card
-     immediately before that card is placed (step 9), because the panel passes the **same still
-     file** for `cardStartPath` and `cardEndPath` (one shared project item), and the out point
-     of the later card must not leak into the earlier one.
-   - `intro` / `outro` clips: natural duration read; if the media is shorter than requested
-     (beyond one frame) the block is clamped to `floor(natural / frameTicks) * frameTicks` and
-     `INTRO_CLAMPED` / `OUTRO_CLAMPED` is warned; if longer, the source is trimmed with
-     `setOutPoint`; if equal, in/out are cleared so the full media is used.
-   - `setOutPoint(seconds, mediaType)` units are inconsistent in Adobe's docs (parameter named
-     `seconds`, description says ticks), so the helper tries, in order: ticks as Number, ticks
-     as String, seconds as Number, seconds with mediaType 1 — verifying `getOutPoint()` after
-     every attempt. `setInPoint(0, 4)` is unambiguous (0 seconds == 0 ticks).
-5. **Pre-check move capability** if any shift will be needed: every non-managed clip must expose
-   `move()` (`UNSUPPORTED_MOVE`, nothing mutated).
-6. **Remove managed clips** without ripple: `TrackItem.remove(false, false)`; removal is
-   verified by a re-scan (`REMOVE_FAILED`).
-7. **Shift back**: every remaining clip with `start >= oldPrefixTicks - frameTicks/2` is moved
-   left by `oldPrefixTicks`.
-8. **Shift to the prefix**: `delta = prefixTicks - S` (S recomputed after step 7); every
-   non-managed clip on **all** video and audio tracks is moved by `delta`, preserving inner gaps
-   and A/V sync.
-   - `moveClipTo(item, newStartTicks, frameTicks)`: tries the absolute interpretation
-     `item.move(Time(desiredTicks))`, verifies `item.start`; if that did not land, moves by
-     `Time(desiredTicks - currentStart)` (the delta interpretation, which also corrects an
-     over-shot from the first attempt) and verifies again; otherwise fails.
-   - Targets are absolute ticks, so a clip that Premiere already moved because it is linked to
-     its partner simply verifies as "at target" and is not moved twice.
-   - Order: moving right processes right-most clips first, moving left processes left-most
-     clips first, to avoid transient collisions. Any failure stops the phase and returns
-     `MOVE_FAILED` with `details.phase`, `failures` (name, track, from/to ticks, actual start,
-     reason). Running `arrangeSequence` again recovers from the actual clip positions.
-9. **Place** with `track.overwriteClip(projectItem, String(startTicks))` on the exact ticks:
-   `FM_INTRO` at 0, `FM_CARD_START` at `introTicks`, `FM_CARD_END` at `prefix + contentSpan`,
-   `FM_OUTRO` after the end card. Immediately before placing `FM_CARD_START` the host re-applies
-   the card-start out point (`prepareStill("FM_CARD_START", frontCardTicks, …)`) and immediately
-   before placing `FM_CARD_END` it re-applies the card-end out point
-   (`prepareStill("FM_CARD_END", endCardTicks, …)`); this yields the same layout whether the
-   two card paths are different files or the same file. Immediately before placing `FM_OVERLAY`,
-   the shared overlay item gets `setInPoint(0, 4)` and `setOutPoint(overlayTicks)`; if that out
-   point cannot be set the host warns `OVERLAY_OUTPOINT_NOT_SET` and places anyway (length
-   mismatch then only warns `OVERLAY_DURATION_MISMATCH`). Each placed clip is found by new `nodeId`, renamed to its
-   tag (must stick, else `PLACEMENT_FAILED` `name-not-set`), and its `start`/`end` are verified
-   within one frame (`PLACEMENT_FAILED` with expected/actual ticks otherwise).
-10. **Final verification scan**: each expected tag on its track, within one frame of the
-    expected start/end; content starts/ends at the expected ticks; title/overlay tracks carry no
-    non-managed clips. Any problem → `PLACEMENT_VERIFICATION_FAILED` with `details.problems`.
-11. Summary is computed from the verified layout.
+     than requested: `setInPoint(0, 4)` then `setOutPoint` to the requested ticks; failure →
+     `SET_OUTPOINT_FAILED` (sequence untouched). The same call is re-applied immediately before
+     each card is placed because the panel passes the **same still file** for `cardStartPath`
+     and `cardEndPath` (one shared project item).
+   - `intro` / `outro` clips: natural duration read; shorter than requested → clamped to
+     `floor(natural / frameTicks) * frameTicks` with `INTRO_CLAMPED` / `OUTRO_CLAMPED`; longer →
+     trimmed with `setOutPoint`; equal → in/out cleared.
+   - `setOutPoint(seconds, mediaType)` unit quirks are handled by trying ticks as Number, ticks
+     as String, seconds as Number and seconds with mediaType 1, verifying `getOutPoint()`.
+5. **Remove managed clips** without ripple: `TrackItem.remove(false, false)`; removal verified
+   by re-scan (`REMOVE_FAILED`). Transitions attached to removed clips in the previous pass go
+   with them. Then recompute content bounds S/E. No user clip is moved (`movedClips = 0`; the
+   old `TrackItem.move` / `MOVE_FAILED` / `UNSUPPORTED_MOVE` path was removed with the shift).
+6. **Place** with `track.overwriteClip(projectItem, String(startTicks))` on the exact ticks at
+   the positions in the table above. Each placed clip is found by new `nodeId`, renamed to its
+   tag (must stick, else `PLACEMENT_FAILED` `name-not-set`), and its `start`/`end` verified
+   within one frame (`PLACEMENT_FAILED` with expected/actual ticks otherwise). The overlay
+   source gets `setInPoint(0, 4)` + `setOutPoint(overlayTicks)`; failure warns
+   `OVERLAY_OUTPOINT_NOT_SET` and the lenient placement may warn `OVERLAY_DURATION_MISMATCH`.
+7. **Final verification scan** (before transitions): each expected tag on its track within one
+   frame of the expected start/end; the content still starts at S and ends at E; title/overlay
+   tracks carry no non-managed clips. Any problem → `PLACEMENT_VERIFICATION_FAILED`.
+8. **Transitions** (Cross Dissolve, `transitionFrames` each) through the QE DOM
+   (`app.enableQE()`, `qe.project.getVideoTransitionByName("Cross Dissolve")`,
+   `qeSeq.getVideoTrackAt(index)`, matching the QE clip by DOM start ticks,
+   `qClip.addTransition(transition, atEnd, String(frames), "0", 0.5, true, true)`):
+   - `FM_INTRO` tail (intro → cardStart cut), `FM_CARD_START` tail (card fades out),
+   - `FM_OVERLAY` head and tail (fade in after the front card, fade out before the end card),
+   - `FM_CARD_END` head (fade in) and tail (end card → outro cut; only when an outro exists).
+   Each spot is conditional on the participating blocks existing and `transitionFrames > 0`.
+   Missing QE/transition → warning `TRANSITIONS_UNAVAILABLE` / `TRANSITION_UNAVAILABLE`; an
+   `addTransition` failure → warning `TRANSITION_FAILED`; every spot is reported in
+   `summary.transitions[]`. Transition failures never abort the layout.
+9. **Summary** is computed from the verified layout and the transition results.
 
-**Idempotence**: on a second call the managed clips are removed (5), every clip from the old
-prefix onward is shifted back by `oldPrefixTicks` (which restores the pre-arrange coordinates
-because `oldPrefix == prefix`), the content bounds are recomputed and the same layout is
-produced again. Manual edits are preserved: extra/replaced content clips, inner gaps, clips on
-other tracks and audio all move with the content delta; effects on user clips are never touched.
-If `FM_INTRO` or `FM_CARD_START` was deleted manually, `oldPrefixTicks` is whatever managed
-prefix duration is still present and the remaining offset is absorbed by `delta`.
+**Idempotence**: a second call removes the managed clips (5), leaves every user clip exactly
+where it was, recomputes S/E, and places the same title/overlay blocks and transitions again.
+Manual edits are preserved: extra/replaced content clips, inner gaps, clips on other tracks
+and audio are never touched; effects on user clips are never touched.
 
 ### `exportSequence`
 Payload: `{ sequenceName, outputPath, presetPath, workAreaType?: 0 }` (`outputPath` and

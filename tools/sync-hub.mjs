@@ -21,6 +21,35 @@ const HUB_DATA_REL = 'library/hub-data/app-data.json';
 
 const HUB_ASSET_BASE_LINE = "const ASSET_BASE = new URL('../../assets/', import.meta.url);";
 
+/* [fajr-montage] Lesson pill text fix. The Hub drew "الدرس : (194)" as one mixed RTL/LTR canvas
+   run; older CEP Chromium builds resolved the parentheses around the whole RTL run (visually
+   "194) : الدرس("). We draw the number run and the Arabic label run separately in explicit
+   LTR visual order: "(194)" + gap + ": الدرس" (read RTL: الدرس : (194)). No bidi ambiguity. */
+const HUB_LESSON_LINE_A = 'ctx.fillText(`الدرس : (${lessonNo})`, layout.lesson.x, layout.lesson.y);';
+const HUB_LESSON_LINE_B = 'ctx.fillText(`الدرس : (${lessonNumber})`, plate.lesson.x, plate.lesson.y);';
+const VENDOR_LESSON_HELPER = [
+  '/* [fajr-montage] Lesson pill: two explicit visual runs so the parentheses always wrap the',
+  '   lesson number correctly, including in older CEP Chromium builds. */',
+  'function drawLessonLabel(ctx, lessonNo, centerX, y) {',
+  "  const numberText = '(' + String(lessonNo) + ')';",
+  "  /* logical colon-first string so an LTR canvas run renders it visually as \": الدرس\" (left to right) */",
+  "  const labelText = ': الدرس';",
+  '  ctx.save();',
+  "  ctx.textAlign = 'left';",
+  "  try { ctx.direction = 'ltr'; } catch (e) {}",
+  '  const numberWidth = ctx.measureText(numberText).width;',
+  '  const labelWidth = ctx.measureText(labelText).width;',
+  "  const spaceWidth = ctx.measureText(' ').width;",
+  '  const gap = Math.max(2, (isFinite(spaceWidth) ? spaceWidth : 0) * 0.6);',
+  '  const x = centerX - (numberWidth + gap + labelWidth) / 2;',
+  '  ctx.fillText(numberText, x, y);',
+  '  ctx.fillText(labelText, x + numberWidth + gap, y);',
+  '  ctx.restore();',
+  '}',
+  '',
+  '',
+].join('\n');
+
 const VENDOR_ASSET_BASE = [
   '// [fajr-montage] Asset base: extension/assets/generator/ (this file lives at extension/js/vendor/).',
   'const ASSET_BASE = (() => {',
@@ -110,6 +139,8 @@ export function buildVendorSource(hubSource) {
     'export async function renderToBlob',
     'export function filenameFor',
     HUB_ASSET_BASE_LINE,
+    HUB_LESSON_LINE_A,
+    HUB_LESSON_LINE_B,
   ];
   for (const token of required) {
     if (!hubSource.includes(token)) {
@@ -119,6 +150,13 @@ export function buildVendorSource(hubSource) {
   let src = hubSource.replace(/\r\n/g, '\n');
   src = src.replace(HUB_ASSET_BASE_LINE, VENDOR_ASSET_BASE);
   src = src.replace(/^export (const|function|async function) /gm, '$1 ');
+  const helperAnchor = 'function renderThumb(';
+  if (!src.includes(helperAnchor)) {
+    throw new Error('Hub thumbnails.js has no "function renderThumb(" anchor; update the vendoring transform in tools/sync-hub.mjs.');
+  }
+  src = src.replace(helperAnchor, VENDOR_LESSON_HELPER + helperAnchor);
+  src = src.replace(HUB_LESSON_LINE_A, 'drawLessonLabel(ctx, lessonNo, layout.lesson.x, layout.lesson.y);');
+  src = src.replace(HUB_LESSON_LINE_B, 'drawLessonLabel(ctx, lessonNumber, plate.lesson.x, plate.lesson.y);');
   if (/^\s*(import|export)\b/m.test(src) || src.includes('import.meta')) {
     throw new Error('Vendored source still contains ESM syntax (import/export/import.meta); update tools/sync-hub.mjs.');
   }

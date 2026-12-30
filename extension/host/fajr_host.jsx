@@ -1222,10 +1222,11 @@ var FajrHost = (function () {
                 reason: (!startOk) ? "start-mismatch" : "end-mismatch",
                 expectedStartTicks: startTicks, actualStartTicks: st,
                 expectedEndTicks: expectedEnd, actualEndTicks: en,
-                expectedDurationTicks: expectedTicks, actualDurationTicks: en - st
+                expectedDurationTicks: expectedTicks, actualDurationTicks: en - st,
+                clip: newClip
             };
         }
-        return { ok: true, tag: tag, startTicks: st, endTicks: en };
+        return { ok: true, tag: tag, startTicks: st, endTicks: en, clip: newClip };
     }
 
     /* ------------------------------------------------------------- *
@@ -1728,6 +1729,149 @@ var FajrHost = (function () {
     }
 
     /* ------------------------------------------------------------- *
+     *  Cross Dissolve transitions through the Premiere QE DOM        *
+     * ------------------------------------------------------------- */
+
+    function qeObject() {
+        try { if (typeof app !== "undefined" && app && typeof app.enableQE === "function") { app.enableQE(); } } catch (e0) {}
+        try { if (typeof qe !== "undefined" && qe && qe.project) { return qe; } } catch (e1) {}
+        try { if (typeof $ !== "undefined" && $ && $._qe && $._qe.project) { return $._qe; } } catch (e2) {}
+        return null;
+    }
+
+    function qeLookupSequence(q, seq) {
+        if (!q || !q.project || !seq) { return null; }
+        var wantGuid = safeStr(seq.sequenceID);
+        var count = 0;
+        try { count = q.project.numSequences; } catch (e1) { return null; }
+        for (var i = 0; i < count; i++) {
+            try {
+                var cand = q.project.getSequenceAt(i);
+                if (cand && safeStr(cand.guid) === wantGuid) { return cand; }
+            } catch (e2) {}
+        }
+        try {
+            var active = q.project.getActiveSequence();
+            if (active && safeStr(active.guid) === wantGuid) { return active; }
+        } catch (e3) {}
+        return null;
+    }
+
+    function qeSequenceFor(q, seq) {
+        var found = qeLookupSequence(q, seq);
+        if (found) { return found; }
+        /* Some sequences are only addressable after being opened in the timeline. */
+        try { if (typeof app !== "undefined" && app.project && typeof app.project.openSequence === "function") { app.project.openSequence(seq.sequenceID); } } catch (e1) {}
+        try { if (typeof app !== "undefined" && app.project) { app.project.activeSequence = seq; } } catch (e2) {}
+        sleepMs(250);
+        return qeLookupSequence(q, seq);
+    }
+
+    function qeCrossDissolve(q) {
+        var direct = null;
+        try { direct = q.project.getVideoTransitionByName("Cross Dissolve"); } catch (e1) {}
+        if (direct) { return direct; }
+        var list = null;
+        try { list = q.project.getVideoTransitionList(); } catch (e2) {}
+        if (list) {
+            for (var i = 0; i < list.length; i++) {
+                var nm = safeStr(list[i]);
+                if (/cross\s*dissolve/i.test(nm)) {
+                    try {
+                        var t = q.project.getVideoTransitionByName(nm);
+                        if (t) { return t; }
+                    } catch (e3) {}
+                }
+            }
+        }
+        return null;
+    }
+
+    function qeFindClip(qeTrack, domClip) {
+        if (!qeTrack || !domClip) { return null; }
+        var targetTicks = null;
+        try { targetTicks = String(domClip.start.ticks); } catch (e) {}
+        var best = null;
+        var bestDelta = null;
+        var n = 0;
+        try { n = qeTrack.numItems; } catch (e2) { return null; }
+        for (var i = 0; i < n; i++) {
+            var item = null;
+            try { item = qeTrack.getItemAt(i); } catch (e3) { continue; }
+            if (!item) { continue; }
+            var tp = "";
+            try { tp = String(item.type); } catch (e4) {}
+            if (tp !== "Clip") { continue; }
+            var ticks = null;
+            try { ticks = String(item.start.ticks); } catch (e5) {}
+            if (ticks !== null && targetTicks !== null && ticks === targetTicks) { return item; }
+            if (ticks !== null && targetTicks !== null) {
+                var delta = Math.abs(parseInt(ticks, 10) - parseInt(targetTicks, 10));
+                if (best === null || delta < bestDelta) { best = item; bestDelta = delta; }
+            } else if (best === null) { best = item; }
+        }
+        return best;
+    }
+
+    /*
+     * Adds Cross Dissolve transitions (~1 second, rounded to frames) at:
+     *   intro -> cardStart (tail of FM_INTRO),
+     *   end of cardStart (tail of FM_CARD_START),
+     *   start of overlay (head of FM_OVERLAY),
+     *   end of overlay (tail of FM_OVERLAY),
+     *   start of end card (head of FM_CARD_END),
+     *   end card -> outro (tail of FM_CARD_END).
+     * Failures never abort the layout; each one becomes a warning and a
+     * { applied:false, error } entry in summary.transitions.
+     */
+    function addArrangeTransitions(project, seq, placedClips, cfg, layout, warnings) {
+        var results = [];
+        var specs = [];
+        function want(tag, atEnd, label) {
+            if (layout.frames > 0) { specs.push({ tag: tag, atEnd: atEnd, label: label }); }
+        }
+        if (layout.intro && layout.cardStart) { want("FM_INTRO", true, "intro-to-cardStart"); }
+        if (layout.cardStart) { want("FM_CARD_START", true, "cardStart-out"); }
+        if (layout.overlay) { want("FM_OVERLAY", false, "overlay-in"); want("FM_OVERLAY", true, "overlay-out"); }
+        if (layout.cardEnd) { want("FM_CARD_END", false, "cardEnd-in"); if (layout.outro) { want("FM_CARD_END", true, "cardEnd-out"); } }
+        if (specs.length === 0) { return results; }
+
+        function failAll(reason, message, code) {
+            warnings.push({ code: code, message: message, details: { reason: reason, requested: specs.length } });
+            for (var i = 0; i < specs.length; i++) {
+                results.push({ label: specs[i].label, tag: specs[i].tag, atEnd: specs[i].atEnd, frames: layout.frames, applied: false, error: reason });
+            }
+        }
+
+        var q = qeObject();
+        if (!q) { failAll("qe-unavailable", "Cross Dissolve transitions were skipped: the Premiere QE DOM is not available.", "TRANSITIONS_UNAVAILABLE"); return results; }
+        var qseq = qeSequenceFor(q, seq);
+        if (!qseq) { failAll("qe-sequence-unavailable", "Cross Dissolve transitions were skipped: the sequence could not be addressed through the QE DOM.", "TRANSITIONS_UNAVAILABLE"); return results; }
+        var trans = qeCrossDissolve(q);
+        if (!trans) { failAll("transition-not-found", "Cross Dissolve transitions were skipped: the 'Cross Dissolve' transition was not found in the QE DOM.", "TRANSITION_UNAVAILABLE"); return results; }
+
+        for (var si = 0; si < specs.length; si++) {
+            var spec = specs[si];
+            var trackIndex = (spec.tag === "FM_OVERLAY") ? layout.overlayTrack : layout.titleTrack;
+            var r = { label: spec.label, tag: spec.tag, trackIndex: trackIndex, atEnd: spec.atEnd, frames: layout.frames, applied: false };
+            try {
+                var qTrack = qseq.getVideoTrackAt(trackIndex);
+                var domClip = placedClips[spec.tag] || null;
+                var qClip = qeFindClip(qTrack, domClip);
+                if (!qClip) { throw new Error("QE clip not found for " + spec.tag + " on V" + (trackIndex + 1)); }
+                qClip.addTransition(trans, spec.atEnd, String(layout.frames), "0", 0.5, true, true);
+                sleepMs(150);
+                r.applied = true;
+            } catch (eT) {
+                r.error = safeErrMsg(eT);
+                warnings.push({ code: "TRANSITION_FAILED", message: "Cross Dissolve could not be added at " + spec.label + ": " + r.error, details: r });
+            }
+            results.push(r);
+        }
+        return results;
+    }
+
+    /* ------------------------------------------------------------- *
      *  Action: arrangeSequence                                       *
      * ------------------------------------------------------------- */
 
@@ -1892,24 +2036,9 @@ var FajrHost = (function () {
         prepareStill("FM_CARD_START", frontCardTicks, "cardStart", true);
         prepareStill("FM_CARD_END", endCardTicks, "cardEnd", true);
 
-        var prefixTicks = effIntroTicks + frontCardTicks;
-        var S = bounds.startTicks;
-        var E = bounds.endTicks;
-        var contentSpan = E - S;
-
-        /* ---- 4. pre-mutation capability check for moves ---- */
-        var predictedS = S;
-        if (oldPrefixTicks > 0 && S >= oldPrefixTicks - Math.floor(frameTicks / 2)) { predictedS = S - oldPrefixTicks; }
-        var predictedDelta = prefixTicks - predictedS;
-        if (oldPrefixTicks > 0 || predictedDelta !== 0) {
-            for (var chk = 0; chk < scan.clips.length; chk++) {
-                var cr = scan.clips[chk];
-                if (cr.tag !== null) { continue; }
-                if (!hasMethod(cr.item, "move")) {
-                    throw new FajrError("UNSUPPORTED_MOVE", "TrackItem.move is not available, but clips have to be shifted to arrange this sequence.", { clip: cr.name, track: cr.trackLabel, appVersion: (getApp() && getApp().version !== undefined) ? String(getApp().version) : null });
-                }
-            }
-        }
+        /* ---- 4. layout (content stays where it is; title/overlay blocks sit on top of it) ---- */
+        var movedClips = 0;
+        var oldPrefixTicksLegacy = oldPrefixTicks;
 
         /* ================= MUTATION PHASE STARTS HERE ================= */
 
@@ -1941,73 +2070,58 @@ var FajrHost = (function () {
         E = b1.endTicks;
         contentSpan = E - S;
 
-        /* ---- 6. shift everything back by the old prefix, then by delta = prefix - S ---- */
-        var movedClips = 0;
-        var allClips = afterRemove.clips;
-        if (oldPrefixTicks > 0) {
-            var threshold = oldPrefixTicks - Math.floor(frameTicks / 2);
-            var backRecs = [];
-            for (var bi = 0; bi < allClips.length; bi++) {
-                var bc = allClips[bi];
-                if (bc.startTicks !== null && bc.startTicks >= threshold) {
-                    backRecs.push({ item: bc.item, name: bc.name, trackLabel: bc.trackLabel, fromTicks: bc.startTicks, toTicks: bc.startTicks - oldPrefixTicks });
-                }
-            }
-            if (backRecs.length > 0) {
-                var backRes = shiftClips(backRecs, frameTicks, false, "shift-back");
-                movedClips += backRes.moved;
-                if (!backRes.ok) {
-                    throw new FajrError("MOVE_FAILED", "A clip could not be shifted back by the old intro prefix.", {
-                        phase: "shift-back", oldPrefixTicks: oldPrefixTicks, movedBeforeFailure: backRes.moved, planned: backRes.planned, failures: backRes.failures,
-                        note: "The sequence is partially updated; call arrangeSequence again to recover."
-                    });
-                }
-                var scan2 = scanSequence(seq, cfg);
-                if (scan2.content.length === 0) {
-                    throw new FajrError("EMPTY_CONTENT", "No content clips were found on the content track after shifting.", { sequenceName: sequenceName, contentTrack: contentTrack });
-                }
-                var b2 = contentBounds(scan2.content);
-                if (!b2.ok) { throw new FajrError("SCAN_FAILED", "Could not read the content bounds after the shift-back.", { reason: b2.reason }); }
-                S = b2.startTicks;
-                E = b2.endTicks;
-                contentSpan = E - S;
-                allClips = scan2.clips;
-            }
+        /* Layout (ticks):
+           V4: FM_INTRO            [S, S+I]
+               FM_CARD_START       [S+I, S+I+C1]
+               FM_CARD_END         [E-C2, E]        (content ends with the end card)
+               FM_OUTRO            [E, E+O]         (outro runs alone after the content)
+           V3: FM_OVERLAY          [S+I+C1, E-C2]   (between the two thumbnails)
+           V1: content             [S, E]           (never moved)
+        */
+        var introStartTicks = S;
+        var frontCardStartTicks = S + effIntroTicks;
+        var prefixEndTicks = S + effIntroTicks + frontCardTicks;
+        var prefixTicks = effIntroTicks + frontCardTicks;
+        var endCardStartTicks = E - endCardTicks;
+        var endCardClamped = false;
+        if (endCardTicks > 0 && endCardStartTicks < prefixEndTicks) {
+            endCardStartTicks = prefixEndTicks;
+            endCardClamped = true;
+            warnings.push({
+                code: "END_CARD_CLAMPED",
+                message: "The content is too short to hold the intro, the start card and the end card end-to-end; the end card was placed right after the start card.",
+                details: { contentTicks: contentSpan, prefixTicks: prefixTicks, endCardTicks: endCardTicks }
+            });
         }
-
-        var delta = prefixTicks - S;
-        if (delta !== 0) {
-            var fwdRecs = [];
-            for (var fi = 0; fi < allClips.length; fi++) {
-                var fc = allClips[fi];
-                if (fc.startTicks === null) {
-                    throw new FajrError("SCAN_FAILED", "A clip has an unreadable start time.", { clip: fc.name, track: fc.trackLabel });
-                }
-                fwdRecs.push({ item: fc.item, name: fc.name, trackLabel: fc.trackLabel, fromTicks: fc.startTicks, toTicks: fc.startTicks + delta });
-            }
-            var fwdRes = shiftClips(fwdRecs, frameTicks, (delta > 0), "prefix-shift");
-            movedClips += fwdRes.moved;
-            if (!fwdRes.ok) {
-                throw new FajrError("MOVE_FAILED", "A clip could not be shifted to its new position.", {
-                    phase: "prefix-shift", deltaTicks: delta, prefixTicks: prefixTicks, movedBeforeFailure: fwdRes.moved, planned: fwdRes.planned, failures: fwdRes.failures,
-                    note: "The sequence is partially updated; call arrangeSequence again to recover."
-                });
-            }
-        }
-
-        var contentStartTicks = prefixTicks;
-        var contentEndTicks = prefixTicks + contentSpan;
-        var endCardStartTicks = contentEndTicks;
-        var outroStartTicks = endCardStartTicks + endCardTicks;
+        if (endCardTicks <= 0) { endCardStartTicks = E; }
+        var outroStartTicks = Math.max(E, endCardStartTicks + endCardTicks);
         var totalTicks = outroStartTicks + effOutroTicks;
+        var overlayStartTicks = prefixEndTicks;
+        var overlayTicks = endCardStartTicks - prefixEndTicks;
+        var contentStartTicks = S;
+        var contentEndTicks = E;
 
-        /* ---- 7. place managed clips ---- */
+        var fpsValue = TICKS_PER_SECOND / frameTicks;
+        var transitionFrames = Math.round(fpsValue * 1.0);
+        if (payload && payload.timing && typeof payload.timing === "object" && payload.timing.transitionFrames !== undefined && payload.timing.transitionFrames !== null && payload.timing.transitionFrames !== "") {
+            var tfNum = Number(payload.timing.transitionFrames);
+            if (!isFinite(tfNum) || tfNum < 0 || Math.floor(tfNum) !== tfNum) {
+                throw new FajrError("INVALID_TIMING", "payload.timing.transitionFrames must be a non-negative integer.", { field: "transitionFrames", value: String(payload.timing.transitionFrames) });
+            }
+            transitionFrames = tfNum;
+        }
+
+        /* ---- 6. place managed clips (content is never moved) ----
+           The old layout shifted the content to the right by the intro prefix and could fail
+           with UNSUPPORTED_MOVE; the overlay layout no longer moves user clips at all. */
         var expected = [];
+        var placedClips = {};
 
         function placeStrict(track, trackLabel, item, startTicks, tag, expectedTicks, lenient) {
             var r = placeClip(track, item, startTicks, tag, expectedTicks, frameTicks, lenient);
             if (r.ok) {
                 expected.push({ tag: tag, track: trackLabel, trackIndex: (trackLabel === "title" ? titleTrack : overlayTrack), startTicks: startTicks, endTicks: startTicks + expectedTicks, lenient: !!lenient, placedOk: true });
+                if (r.clip) { placedClips[tag] = r.clip; }
                 return r;
             }
             if (lenient && r.lenientMismatch) {
@@ -2017,6 +2131,7 @@ var FajrHost = (function () {
                     details: { expectedTicks: expectedTicks, actualTicks: r.actualDurationTicks, actualStartTicks: r.actualStartTicks, actualEndTicks: r.actualEndTicks }
                 });
                 expected.push({ tag: tag, track: trackLabel, trackIndex: (trackLabel === "title" ? titleTrack : overlayTrack), startTicks: startTicks, endTicks: startTicks + expectedTicks, lenient: true, placedOk: true });
+                if (r.clip) { placedClips[tag] = r.clip; }
                 return r;
             }
             throw new FajrError("PLACEMENT_FAILED", "Could not place " + tag + " on " + trackLabel + " track.", {
@@ -2027,13 +2142,12 @@ var FajrHost = (function () {
             });
         }
 
-        if (effIntroTicks > 0) { placeStrict(titleTrackObj, "title", items.FM_INTRO, 0, "FM_INTRO", effIntroTicks, false); }
+        if (effIntroTicks > 0) { placeStrict(titleTrackObj, "title", items.FM_INTRO, introStartTicks, "FM_INTRO", effIntroTicks, false); }
         if (frontCardTicks > 0) {
             /* cardStart and cardEnd may be the very same still file (one shared project item), so the
-               source out point for THIS card is re-applied immediately before placing it. This also
-               clears a stale out point when the full still is shorter than or equal to the request. */
+               source out point for THIS card is re-applied immediately before placing it. */
             prepareStill("FM_CARD_START", frontCardTicks, "cardStart", true);
-            placeStrict(titleTrackObj, "title", items.FM_CARD_START, effIntroTicks, "FM_CARD_START", frontCardTicks, false);
+            placeStrict(titleTrackObj, "title", items.FM_CARD_START, frontCardStartTicks, "FM_CARD_START", frontCardTicks, false);
         }
         if (endCardTicks > 0) {
             prepareStill("FM_CARD_END", endCardTicks, "cardEnd", true);
@@ -2041,7 +2155,7 @@ var FajrHost = (function () {
         }
         if (effOutroTicks > 0) { placeStrict(titleTrackObj, "title", items.FM_OUTRO, outroStartTicks, "FM_OUTRO", effOutroTicks, false); }
 
-        var overlayTicks = totalTicks - prefixTicks - frameTicks;
+        var overlayPlaced = false;
         if (overlayTicks > 0) {
             var ovItem = items.FM_OVERLAY;
             setItemInPointZero(ovItem, frameTicks);
@@ -2055,12 +2169,13 @@ var FajrHost = (function () {
                     details: { requestedTicks: overlayTicks, actualTicks: ovRes.actualTicks, lastMode: ovRes.mode, reason: ovRes.reason }
                 });
             }
-            placeStrict(overlayTrackObj, "overlay", ovItem, prefixTicks, "FM_OVERLAY", overlayTicks, ovLenient);
+            placeStrict(overlayTrackObj, "overlay", ovItem, overlayStartTicks, "FM_OVERLAY", overlayTicks, ovLenient);
+            overlayPlaced = true;
         } else {
             warnings.push({ code: "OVERLAY_SKIPPED", message: "The overlay span is zero or negative; FM_OVERLAY was not placed.", details: { overlayTicks: overlayTicks } });
         }
 
-        /* ---- 8. final verification scan ---- */
+        /* ---- 7. final verification scan (before transitions, which may adjust clip handles) ---- */
         var finalScan = scanSequence(seq, cfg);
         var problems = [];
         var ei;
@@ -2076,15 +2191,11 @@ var FajrHost = (function () {
                 problems.push({ tag: ex.tag, problem: "missing", trackIndex: ex.trackIndex });
                 continue;
             }
+            if (ex.tag === "FM_OVERLAY" && ex.lenient) { continue; }
             var offStart = Math.abs(found.startTicks - ex.startTicks) > tol;
             var offEnd = Math.abs(found.endTicks - ex.endTicks) > tol;
             if (offStart || offEnd) {
-                var p = { tag: ex.tag, problem: "position-mismatch", trackIndex: ex.trackIndex, expectedStartTicks: ex.startTicks, expectedEndTicks: ex.endTicks, actualStartTicks: found.startTicks, actualEndTicks: found.endTicks };
-                if (ex.lenient) {
-                    warnings.push({ code: "OVERLAY_POSITION_OFF", message: "FM_OVERLAY position differs from the expected layout by more than one frame.", details: p });
-                } else {
-                    problems.push(p);
-                }
+                problems.push({ tag: ex.tag, problem: "position-mismatch", trackIndex: ex.trackIndex, expectedStartTicks: ex.startTicks, expectedEndTicks: ex.endTicks, actualStartTicks: found.startTicks, actualEndTicks: found.endTicks });
             }
         }
         var fBounds = finalScan.content.length > 0 ? contentBounds(finalScan.content) : { ok: false };
@@ -2102,6 +2213,14 @@ var FajrHost = (function () {
             throw new FajrError("PLACEMENT_VERIFICATION_FAILED", "The arranged layout did not verify after placement.", { problems: problems });
         }
 
+        /* ---- 8. Cross Dissolve transitions (~1 s) through the QE DOM ---- */
+        var transitionResults = addArrangeTransitions(project, seq, placedClips, cfg, {
+            titleTrack: titleTrack, overlayTrack: overlayTrack,
+            frames: transitionFrames,
+            intro: effIntroTicks > 0, cardStart: frontCardTicks > 0, overlay: overlayPlaced,
+            cardEnd: endCardTicks > 0, outro: effOutroTicks > 0
+        }, warnings);
+
         var summary = {
             sequenceName: safeStr(seq.name),
             subject: subject,
@@ -2109,25 +2228,31 @@ var FajrHost = (function () {
             contentStartSeconds: contentStartTicks / TICKS_PER_SECOND,
             contentEndSeconds: contentEndTicks / TICKS_PER_SECOND,
             totalSeconds: totalTicks / TICKS_PER_SECOND,
-            frontCardStart: effIntroTicks / TICKS_PER_SECOND,
+            frontCardStart: frontCardStartTicks / TICKS_PER_SECOND,
             endCardStart: endCardStartTicks / TICKS_PER_SECOND,
             outroStart: outroStartTicks / TICKS_PER_SECOND,
+            introStart: introStartTicks / TICKS_PER_SECOND,
+            overlayStartSeconds: overlayStartTicks / TICKS_PER_SECOND,
             contentClipCount: finalScan.content.length,
             removedManaged: removedManaged,
             movedClips: movedClips,
+            transitionFrames: transitionFrames,
+            transitions: transitionResults,
             /* extra diagnostics */
-            fps: TICKS_PER_SECOND / frameTicks,
+            layoutMode: "overlay-content",
+            fps: fpsValue,
             frameTicks: frameTicks,
             prefixTicks: prefixTicks,
             contentSpanTicks: contentSpan,
             totalTicks: totalTicks,
-            overlayTicks: overlayTicks,
+            overlayTicks: overlayTicks > 0 ? overlayTicks : 0,
             introTicks: effIntroTicks,
             frontCardTicks: frontCardTicks,
             endCardTicks: endCardTicks,
             outroTicks: effOutroTicks,
-            oldPrefixTicks: oldPrefixTicks,
-            deltaTicks: delta,
+            oldPrefixTicks: oldPrefixTicksLegacy,
+            deltaTicks: 0,
+            endCardClamped: endCardClamped,
             introClamped: effIntroTicks < reqIntroTicks,
             outroClamped: effOutroTicks < reqOutroTicks
         };

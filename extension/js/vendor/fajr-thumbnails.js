@@ -276,6 +276,25 @@ function prepareCanvas(canvas, scale) {
   return ctx;
 }
 
+/* [fajr-montage] Lesson pill: two explicit visual runs so the parentheses always wrap the
+   lesson number correctly, including in older CEP Chromium builds. */
+function drawLessonLabel(ctx, lessonNo, centerX, y) {
+  const numberText = '(' + String(lessonNo) + ')';
+  /* logical colon-first string so an LTR canvas run renders it visually as ": الدرس" (left to right) */
+  const labelText = ': الدرس';
+  ctx.save();
+  ctx.textAlign = 'left';
+  try { ctx.direction = 'ltr'; } catch (e) {}
+  const numberWidth = ctx.measureText(numberText).width;
+  const labelWidth = ctx.measureText(labelText).width;
+  const spaceWidth = ctx.measureText(' ').width;
+  const gap = Math.max(2, (isFinite(spaceWidth) ? spaceWidth : 0) * 0.6);
+  const x = centerX - (numberWidth + gap + labelWidth) / 2;
+  ctx.fillText(numberText, x, y);
+  ctx.fillText(labelText, x + numberWidth + gap, y);
+  ctx.restore();
+}
+
 function renderThumb(canvas, { subjectKey, lessonNo, dateISO, bookTitle, scale = 0.5 } = {}) {
   const subject = subjectByKey(subjectKey);
   if (!subject) throw new Error(`مادة غير معروفة: ${subjectKey}`);
@@ -294,7 +313,7 @@ function renderThumb(canvas, { subjectKey, lessonNo, dateISO, bookTitle, scale =
     ctx.font = `400 ${DATE_FONT_SIZE}px ${FONT_FAMILY}`;
     ctx.fillText(formatDate(dateISO), layout.date.x, layout.date.y);
     ctx.font = `400 ${layout.lesson.size}px ${FONT_FAMILY}`;
-    ctx.fillText(`الدرس : (${lessonNo})`, layout.lesson.x, layout.lesson.y);
+    drawLessonLabel(ctx, lessonNo, layout.lesson.x, layout.lesson.y);
     return;
   }
 
@@ -412,7 +431,7 @@ function drawGenericPlate(canvas, subject, lessonNumber, dateISO, bookTitle, sca
 
   // Lesson
   ctx.font = `400 ${plate.lesson.size}px ${FONT_FAMILY}`;
-  ctx.fillText(`الدرس : (${lessonNumber})`, plate.lesson.x, plate.lesson.y);
+  drawLessonLabel(ctx, lessonNumber, plate.lesson.x, plate.lesson.y);
 }
 
 function canvasToBlob(canvas) {

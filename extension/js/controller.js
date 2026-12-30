@@ -698,7 +698,7 @@
       var generatorSubjectKey = entry.generatorSubjectKey || subjectKey;
       var sequenceName = compactDate(date) + ' ' + sequenceLabel + ' ' + String(lessonNo);
       var thumbFilename = thumbNameFor(generatorSubjectKey, date);
-      var cacheDir = p.join(c.paths.cache, 'thumbs', date);
+      var cacheDir = p.join(c.paths.cache, 'thumbs-v2', date);
       var thumbPath = p.join(cacheDir, thumbFilename);
       var exportRoot = str(currentConfig().exportRoot);
       var exportDir = exportRoot ? p.join(exportRoot, compactDate(date)) : '';
@@ -895,7 +895,7 @@
         return Promise.reject(new Error('مولّد الصور المصغرة (js/generator.js) غير محمّل. أعد فتح اللوحة.'));
       }
       var c = cepApi();
-      var cacheDir = c.path().join(c.paths.cache, 'thumbs', row.date);
+      var cacheDir = c.path().join(c.paths.cache, 'thumbs-v2', row.date);
       var args = {
         subjectKey: entry.generatorSubjectKey || row.subjectKey,
         lessonNo: row.lessonNo,
