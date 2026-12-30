@@ -305,6 +305,9 @@
           frontCardFrames: numOr(firstValue(t.frontCardFrames, t.frontCard, t.cardStartFrames, e.frontCardFrames, e.frontCardDurationFrames), defTiming.frontCardFrames),
           endCardFrames: numOr(firstValue(t.endCardFrames, t.endCard, t.cardEndFrames, e.endCardFrames, e.endCardDurationFrames), defTiming.endCardFrames),
           outroFrames: numOr(firstValue(t.outroFrames, t.outro, e.outroFrames, e.outroDurationFrames), defTiming.outroFrames),
+          // Handle pre-roll frames baked into the split media (0 when the media has no handles).
+          introSourceInFrames: Math.max(0, Math.floor(numOr(firstValue(t.introSourceInFrames, e.introSourceInFrames, defaults.introSourceInFrames), 0))),
+          outroSourceInFrames: Math.max(0, Math.floor(numOr(firstValue(t.outroSourceInFrames, e.outroSourceInFrames, defaults.outroSourceInFrames), 0))),
           fps: numOr(firstValue(t.fps, t.frameRate, e.fps, defaults.fps), defTiming.fps)
         },
         bins: (e.bins && typeof e.bins === 'object') ? e.bins : null
@@ -389,6 +392,8 @@
             frontCardFrames: FALLBACK_TIMING.frontCardFrames,
             endCardFrames: FALLBACK_TIMING.endCardFrames,
             outroFrames: FALLBACK_TIMING.outroFrames,
+            introSourceInFrames: 0,
+            outroSourceInFrames: 0,
             fps: FALLBACK_TIMING.fps
           },
           bins: null
@@ -983,6 +988,8 @@
         frontCardFrames: numOr(t.frontCardFrames, 0),
         endCardFrames: numOr(t.endCardFrames, 0),
         outroFrames: numOr(t.outroFrames, 0),
+        introSourceInFrames: numOr(t.introSourceInFrames, 0),
+        outroSourceInFrames: numOr(t.outroSourceInFrames, 0),
         fps: numOr(t.fps, 0)
       };
       if (!(timing.fps > 0)) throw new Error('إعدادات fps غير صالحة في مكتبة الوسائط (library.json).');

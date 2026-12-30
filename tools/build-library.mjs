@@ -21,6 +21,10 @@ const INTRO_FRAMES = 317;
 const OUTRO_FRAMES = 256;
 const FRONT_CARD_FRAMES = 150;
 const END_CARD_FRAMES = 90;
+// Handle frames baked into intro.mp4 (cloned tail) and outro.mp4 (cloned head) so Premiere can
+// center a 1 s Cross Dissolve on the cut: intro*cardStart needs outgoing intro tail frames,
+// cardEnd*outro needs incoming outro head frames. They are never part of the visible clip.
+const HANDLE_FRAMES = 30;
 
 // Source ranges inside intro_outro.mp4, taken from the sample Premiere project
 // ("project sample/مونتاج دروس الفجر.prproj", 30 fps sequence, Premiere ticks / 254016000000).
@@ -113,16 +117,35 @@ function probe(file) {
   };
 }
 
-function encodeClip(ffmpeg, src, out, startSec, durationSec) {
+function encodeClip(ffmpeg, src, out, startSec, durationSec, opts = {}) {
   fs.mkdirSync(path.dirname(out), { recursive: true });
+  const baseFrames = Math.round(durationSec * FPS);
+  const head = opts.handleHead ?? 0;
+  const tail = opts.handleTail ?? 0;
+  const totalFrames = opts.totalFrames ?? (baseFrames + head + tail);
+  const totalSec = totalFrames / FPS;
+  const vf = [
+    `fps=${FPS}`,
+    `scale=${WIDTH}:${HEIGHT}:flags=lanczos`,
+    'format=yuv420p',
+    head > 0 ? `tpad=start_mode=clone:start_duration=${(head / FPS).toFixed(6)}` : null,
+    tail > 0 ? `tpad=stop_mode=clone:stop_duration=${(tail / FPS).toFixed(6)}` : null,
+  ].filter(Boolean).join(',');
+  const af = [
+    head > 0 ? `adelay=${Math.round((head / FPS) * 1000)}:all=1` : null,
+    tail > 0 ? `apad=pad_dur=${(tail / FPS).toFixed(6)}` : null,
+  ].filter(Boolean).join(',');
   const args = [
     '-hide_banner', '-loglevel', 'error', '-y',
     '-i', src,
     '-ss', startSec.toFixed(6), '-t', durationSec.toFixed(6),
-    '-vf', `fps=${FPS},scale=${WIDTH}:${HEIGHT}:flags=lanczos,format=yuv420p`,
+    '-vf', vf,
+    ...(af ? ['-af', af] : []),
     '-c:v', 'libx264', '-preset', 'medium', '-crf', '18', '-profile:v', 'high', '-level', '4.1', '-g', '60',
     '-r', String(FPS), '-fps_mode', 'cfr',
     '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-ac', '2',
+    '-frames:v', String(totalFrames),
+    '-t', totalSec.toFixed(6),
     '-movflags', '+faststart',
     out,
   ];
@@ -197,31 +220,45 @@ export function buildLibrary({ assets = DEFAULT_ASSETS, hub = DEFAULT_HUB, force
   let videoNote = null;
   const introExists = fs.existsSync(abs(INTRO_REL));
   const outroExists = fs.existsSync(abs(OUTRO_REL));
+  const probeFrames = (rel) => {
+    if (!haveFfprobe || !fs.existsSync(abs(rel))) return null;
+    try { return probe(abs(rel))?.frames ?? null; } catch { return null; }
+  };
+  const introHasHandles = introExists && probeFrames(INTRO_REL) === INTRO_FRAMES + HANDLE_FRAMES;
+  const outroHasHandles = outroExists && probeFrames(OUTRO_REL) === OUTRO_FRAMES + HANDLE_FRAMES;
   if (haveFfmpeg) {
-    if (force || !introExists) {
-      encodeClip('ffmpeg', abs(ORIGINAL_REL), abs(INTRO_REL), INTRO_SOURCE_IN_SEC, INTRO_FRAMES / FPS);
-      log('video: encoded intro.mp4 (317 frames @ 30 fps)');
+    if (force || !introHasHandles) {
+      encodeClip('ffmpeg', abs(ORIGINAL_REL), abs(INTRO_REL), INTRO_SOURCE_IN_SEC, INTRO_FRAMES / FPS, { handleTail: HANDLE_FRAMES });
+      log(`video: encoded intro.mp4 (${INTRO_FRAMES} frames + ${HANDLE_FRAMES} tail handle frames @ 30 fps)`);
     }
-    if (force || !outroExists) {
-      encodeClip('ffmpeg', abs(ORIGINAL_REL), abs(OUTRO_REL), OUTRO_SOURCE_IN_SEC, OUTRO_FRAMES / FPS);
-      log('video: encoded outro.mp4 (256 frames @ 30 fps)');
+    if (force || !outroHasHandles) {
+      encodeClip('ffmpeg', abs(ORIGINAL_REL), abs(OUTRO_REL), OUTRO_SOURCE_IN_SEC, OUTRO_FRAMES / FPS, { handleHead: HANDLE_FRAMES });
+      log(`video: encoded outro.mp4 (${HANDLE_FRAMES} head handle frames + ${OUTRO_FRAMES} frames @ 30 fps)`);
     }
   } else {
     videoNote = 'ffmpeg not found: intro/outro split skipped; original intro_outro.mp4 kept with default frame counts.';
     log('WARNING: ' + videoNote);
   }
 
-  const clipInfo = (rel, inSec, outSec, frames) => {
+  const clipInfo = (rel, inSec, outSec, frames, handleHead = 0, handleTail = 0) => {
     const file = abs(rel);
     if (!fs.existsSync(file)) return null;
     const info = haveFfprobe ? probe(file) : null;
+    const totalFrames = info?.frames ?? (frames + handleHead + handleTail);
     return {
       path: rel,
       sourceInSec: Number(inSec.toFixed(6)),
       sourceOutSec: Number(outSec.toFixed(6)),
-      frames: info?.frames ?? frames,
+      // frames = usable frames of the clip (requested block length); file also carries handles
+      frames,
+      sourceInFrames: handleHead,
+      handleFrames: handleHead + handleTail,
+      handleHeadFrames: handleHead,
+      handleTailFrames: handleTail,
+      totalFrames,
       fps: info ? (info.frameRate === `${FPS}/1` ? `${FPS}/1` : info.frameRate) : `${FPS}/1`,
-      durationSec: info?.durationSec ?? Number((frames / FPS).toFixed(6)),
+      durationSec: Number((frames / FPS).toFixed(6)),
+      fileDurationSec: info?.durationSec ?? Number((totalFrames / FPS).toFixed(6)),
       width: info?.width ?? WIDTH,
       height: info?.height ?? HEIGHT,
       videoCodec: info?.videoCodec ?? 'h264',
@@ -246,7 +283,7 @@ export function buildLibrary({ assets = DEFAULT_ASSETS, hub = DEFAULT_HUB, force
       sizeBytes: fs.statSync(abs(ORIGINAL_REL)).size,
     },
     intro: splitReady && haveFfmpeg
-      ? clipInfo(INTRO_REL, INTRO_SOURCE_IN_SEC, INTRO_SOURCE_OUT_SEC, INTRO_FRAMES)
+      ? clipInfo(INTRO_REL, INTRO_SOURCE_IN_SEC, INTRO_SOURCE_OUT_SEC, INTRO_FRAMES, 0, HANDLE_FRAMES)
       : {
         path: ORIGINAL_REL,
         pending: true,
@@ -255,7 +292,7 @@ export function buildLibrary({ assets = DEFAULT_ASSETS, hub = DEFAULT_HUB, force
         reason: 'ffmpeg missing: use the original with the default timing',
       },
     outro: splitReady && haveFfmpeg
-      ? clipInfo(OUTRO_REL, OUTRO_SOURCE_IN_SEC, OUTRO_SOURCE_OUT_SEC, OUTRO_FRAMES)
+      ? clipInfo(OUTRO_REL, OUTRO_SOURCE_IN_SEC, OUTRO_SOURCE_OUT_SEC, OUTRO_FRAMES, HANDLE_FRAMES, 0)
       : {
         path: ORIGINAL_REL,
         pending: true,
@@ -299,6 +336,12 @@ export function buildLibrary({ assets = DEFAULT_ASSETS, hub = DEFAULT_HUB, force
       endCardFrames: END_CARD_FRAMES,
       introSource: { inSec: Number(INTRO_SOURCE_IN_SEC.toFixed(6)), outSec: Number(INTRO_SOURCE_OUT_SEC.toFixed(6)) },
       outroSource: { inSec: Number(OUTRO_SOURCE_IN_SEC.toFixed(6)), outSec: Number(OUTRO_SOURCE_OUT_SEC.toFixed(6)) },
+      // Handle frames baked into the split media (cloned frames, never part of the visible clip):
+      // the host trims intro from frame 0 and outro from outward pre-roll frame 30 so Premiere can
+      // center a 1 s Cross Dissolve on the intro*cardStart and cardEnd*outro cuts.
+      handleFrames: HANDLE_FRAMES,
+      introSourceInFrames: 0,
+      outroSourceInFrames: HANDLE_FRAMES,
     },
     media,
     generator: {

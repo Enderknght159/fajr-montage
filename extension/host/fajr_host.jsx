@@ -773,6 +773,38 @@ var FajrHost = (function () {
         try { if (item && typeof item.clearOutPoint === "function") { item.clearOutPoint(); } } catch (e2) {}
     }
 
+    /*
+     * Sets a non-zero source in point with the same unit adaptivity as setItemOutPointVerified
+     * (ticks as number/string, then seconds). Used when the media carries pre-roll handle frames
+     * (e.g. outro.mp4 has 1 s of cloned first frames before the real outro). In point 0 uses
+     * setItemInPointZero (0 is unit independent).
+     */
+    function setItemInPointTicks(item, desiredTicks, frameTicks) {
+        if (!item || typeof item.setInPoint !== "function") {
+            return { ok: false, mode: null, actualTicks: null, reason: "no-setInPoint" };
+        }
+        var tol = frameTicks ? frameTicks : 0;
+        var attempts = [
+            { mode: "ticks-number", v: desiredTicks, mediaType: 4 },
+            { mode: "ticks-string", v: String(desiredTicks), mediaType: 4 },
+            { mode: "seconds-number", v: desiredTicks / TICKS_PER_SECOND, mediaType: 4 },
+            { mode: "seconds-number-video", v: desiredTicks / TICKS_PER_SECOND, mediaType: 1 }
+        ];
+        var last = null;
+        var lastMode = null;
+        for (var i = 0; i < attempts.length; i++) {
+            var at = attempts[i];
+            try { item.setInPoint(at.v, at.mediaType); } catch (e) { continue; }
+            var got = readItemTicks(item, "getInPoint");
+            last = got;
+            lastMode = at.mode;
+            if (got !== null && Math.abs(got - desiredTicks) <= tol) {
+                return { ok: true, mode: at.mode, actualTicks: got };
+            }
+        }
+        return { ok: false, mode: lastMode, actualTicks: last, reason: "verify-failed" };
+    }
+
     /* Clears in/out and reads the full media duration in ticks (null when unknown). */
     function naturalDurationTicks(item) {
         clearItemInOut(item);
@@ -1893,6 +1925,8 @@ var FajrHost = (function () {
         var frontCardFrames = reqNonNegNumber(timing, "frontCardFrames", 0, "INVALID_TIMING");
         var endCardFrames = reqNonNegNumber(timing, "endCardFrames", 0, "INVALID_TIMING");
         var outroFrames = reqNonNegNumber(timing, "outroFrames", 0, "INVALID_TIMING");
+        var introSourceInFrames = reqNonNegNumber(timing, "introSourceInFrames", 0, "INVALID_TIMING");
+        var outroSourceInFrames = reqNonNegNumber(timing, "outroSourceInFrames", 0, "INVALID_TIMING");
         var fallbackFps = numberOr(timing.fps, 30);
 
         var vCount = 0;
@@ -1976,7 +2010,35 @@ var FajrHost = (function () {
         var reqEndCardTicks = framesToTicks(endCardFrames, frameTicks);
         var reqOutroTicks = framesToTicks(outroFrames, frameTicks);
 
-        function prepareClipMedia(tag, requestedTicks, label, warnClamped, warnUnknown) {
+        function applySourceRange(item, baseInTicks, requestedTicks, frameTicks, label, tag) {
+            if (baseInTicks > 0) {
+                var inRes = setItemInPointTicks(item, baseInTicks, frameTicks);
+                if (!inRes.ok) {
+                    throw new FajrError("SET_INPOINT_FAILED", "The source in point of '" + label + "' could not be set to the handle offset.", {
+                        asset: label, field: tag, requestedTicks: baseInTicks, actualTicks: inRes.actualTicks, lastMode: inRes.mode, reason: inRes.reason
+                    });
+                }
+            } else {
+                setItemInPointZero(item, frameTicks);
+            }
+            var outRes = setItemOutPointVerified(item, baseInTicks + requestedTicks, frameTicks);
+            if (!outRes.ok) {
+                throw new FajrError("SET_OUTPOINT_FAILED", "The source out point of '" + label + "' could not be set to the requested duration.", {
+                    asset: label, field: tag, requestedTicks: requestedTicks, sourceOutTicks: baseInTicks + requestedTicks, actualTicks: outRes.actualTicks, lastMode: outRes.mode, reason: outRes.reason
+                });
+            }
+        }
+
+        /*
+         * intro/outro media may carry handle frames for the centered Cross Dissolve transitions:
+         *   intro.mp4 = 317 real frames + tail handle (InPoint 0, OutPoint baseIn+requested)
+         *   outro.mp4 = head handle + 256 real frames (baseIn = handle frames)
+         * baseInTicks is the first usable source frame (timing.introSourceInFrames /
+         * timing.outroSourceInFrames, 0 when the media has no pre-roll).
+         * The source is always trimmed to [baseIn, baseIn + requested]; handles stay outside the
+         * clip's in/out range so Premiere can center a transition on the cut.
+         */
+        function prepareClipMedia(tag, requestedTicks, label, warnClamped, warnUnknown, baseInTicks) {
             if (requestedTicks <= 0) { return 0; }
             var item = items[tag];
             var nat = naturalDurationTicks(item);
@@ -1984,36 +2046,33 @@ var FajrHost = (function () {
                 warnings.push({ code: warnUnknown, message: "Natural duration of the " + label + " media could not be determined; using the requested duration as-is.", details: { asset: label } });
                 return requestedTicks;
             }
-            if (nat + frameTicks < requestedTicks) {
-                var clamped = Math.floor(nat / frameTicks) * frameTicks;
+            var available = nat - baseInTicks;
+            if (available < 0) { available = 0; }
+            if (available + frameTicks < requestedTicks) {
+                var clamped = Math.floor(available / frameTicks) * frameTicks;
                 if (clamped <= 0) {
-                    throw new FajrError("MEDIA_TOO_SHORT", "The " + label + " media is shorter than one frame.", { asset: label, naturalSeconds: nat / TICKS_PER_SECOND, requestedSeconds: requestedTicks / TICKS_PER_SECOND });
+                    throw new FajrError("MEDIA_TOO_SHORT", "The " + label + " media is shorter than one frame.", { asset: label, naturalSeconds: nat / TICKS_PER_SECOND, preRollSeconds: baseInTicks / TICKS_PER_SECOND, requestedSeconds: requestedTicks / TICKS_PER_SECOND });
                 }
                 warnings.push({
                     code: warnClamped,
                     message: "The " + label + " media is shorter than the requested duration; the block was clamped to the media length.",
-                    details: { asset: label, naturalSeconds: nat / TICKS_PER_SECOND, requestedSeconds: requestedTicks / TICKS_PER_SECOND, effectiveSeconds: clamped / TICKS_PER_SECOND }
+                    details: { asset: label, naturalSeconds: nat / TICKS_PER_SECOND, preRollSeconds: baseInTicks / TICKS_PER_SECOND, requestedSeconds: requestedTicks / TICKS_PER_SECOND, effectiveSeconds: clamped / TICKS_PER_SECOND }
                 });
-                clearItemInOut(item);
+                if (baseInTicks === 0 && clamped === nat) { clearItemInOut(item); } else { applySourceRange(item, baseInTicks, clamped, frameTicks, label, tag); }
                 return clamped;
             }
-            if (nat > requestedTicks) {
-                /* trim the source to exactly the requested duration */
-                setItemInPointZero(item, frameTicks);
-                var outRes = setItemOutPointVerified(item, requestedTicks, frameTicks);
-                if (!outRes.ok) {
-                    throw new FajrError("SET_OUTPOINT_FAILED", "The source out point of '" + label + "' could not be set to the requested duration.", {
-                        asset: label, field: tag, requestedTicks: requestedTicks, actualTicks: outRes.actualTicks, lastMode: outRes.mode, reason: outRes.reason
-                    });
-                }
+            if (nat > baseInTicks + requestedTicks || baseInTicks > 0) {
+                applySourceRange(item, baseInTicks, requestedTicks, frameTicks, label, tag);
                 return requestedTicks;
             }
             clearItemInOut(item);
             return requestedTicks;
         }
 
-        var effIntroTicks = prepareClipMedia("FM_INTRO", reqIntroTicks, "intro", "INTRO_CLAMPED", "INTRO_DURATION_UNKNOWN");
-        var effOutroTicks = prepareClipMedia("FM_OUTRO", reqOutroTicks, "outro", "OUTRO_CLAMPED", "OUTRO_DURATION_UNKNOWN");
+        var introBaseInTicks = framesToTicks(introSourceInFrames, frameTicks);
+        var outroBaseInTicks = framesToTicks(outroSourceInFrames, frameTicks);
+        var effIntroTicks = prepareClipMedia("FM_INTRO", reqIntroTicks, "intro", "INTRO_CLAMPED", "INTRO_DURATION_UNKNOWN", introBaseInTicks);
+        var effOutroTicks = prepareClipMedia("FM_OUTRO", reqOutroTicks, "outro", "OUTRO_CLAMPED", "OUTRO_DURATION_UNKNOWN", outroBaseInTicks);
         var frontCardTicks = reqFrontCardTicks;
         var endCardTicks = reqEndCardTicks;
 

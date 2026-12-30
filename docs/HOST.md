@@ -130,7 +130,8 @@ Payload:
 {
   "sequenceName": "...", "subject": "...",
   "assets": { "introPath": "...", "outroPath": "...", "overlayPath": "...", "cardStartPath": "...", "cardEndPath": "..." },
-  "timing": { "introFrames": 317, "frontCardFrames": 150, "endCardFrames": 90, "outroFrames": 256, "fps": 30, "transitionFrames": 30 },
+  "timing": { "introFrames": 317, "frontCardFrames": 150, "endCardFrames": 90, "outroFrames": 256,
+              "introSourceInFrames": 0, "outroSourceInFrames": 30, "fps": 30, "transitionFrames": 30 },
   "contentTrack": 0, "titleTrack": 3, "overlayTrack": 2,
   "bins": { "assets": "Fajr Montage Assets", "clips": "Fajr Montage", "templates": "Fajr Montage Templates" }
 }
@@ -196,9 +197,15 @@ All layout math is integer ticks (`Time` base 254016000000 ticks/s). `frameTicks
      `SET_OUTPOINT_FAILED` (sequence untouched). The same call is re-applied immediately before
      each card is placed because the panel passes the **same still file** for `cardStartPath`
      and `cardEndPath` (one shared project item).
-   - `intro` / `outro` clips: natural duration read; shorter than requested → clamped to
-     `floor(natural / frameTicks) * frameTicks` with `INTRO_CLAMPED` / `OUTRO_CLAMPED`; longer →
-     trimmed with `setOutPoint`; equal → in/out cleared.
+   - `intro` / `outro` clips: natural duration read; `introSourceInFrames` /
+     `outroSourceInFrames` (default 0) give the pre-roll offset of the first usable frame.
+     The source is trimmed to `[baseIn, baseIn + requested]` so leftover frames stay outside the
+     clip's in/out as transition handles: `intro.mp4` has 30 cloned tail frames (baseIn 0,
+     OutPoint 317 of 347) and `outro.mp4` has 30 cloned head frames (baseIn 30, OutPoint 286 of
+     286). Setting a non-zero in point uses the same unit-adaptive helper as `setOutPoint`
+     (`SET_INPOINT_FAILED` on failure, before anything is mutated). Shorter than requested →
+     clamped to `floor(available / frameTicks) * frameTicks` with `INTRO_CLAMPED` /
+     `OUTRO_CLAMPED`; equal with baseIn 0 → in/out cleared.
    - `setOutPoint(seconds, mediaType)` unit quirks are handled by trying ticks as Number, ticks
      as String, seconds as Number and seconds with mediaType 1, verifying `getOutPoint()`.
 5. **Remove managed clips** without ripple: `TrackItem.remove(false, false)`; removal verified
@@ -223,9 +230,14 @@ All layout math is integer ticks (`Time` base 254016000000 ticks/s). `frameTicks
    - `FM_OVERLAY` head (gap × overlay) and tail (overlay × gap),
    - `FM_CARD_END` head (gap × endCard) and tail (endCard × outro cut; only when an outro exists).
    Nothing is added on `FM_INTRO` (head or tail) or on `FM_OUTRO` (head or tail): no transition
-   before the intro and none after the outro. (A tail transition on `FM_INTRO` made Premiere
-   squeeze it before the cut, which looked like a fade to empty instead of a dissolve between
-   intro and first card — live XML confirmed it and it was replaced by the cardStart head one.)
+   before the intro and none after the outro. The intro*cardStart and cardEnd*outro cuts are
+   added on the **incoming** clip's head (`FM_CARD_START` / via `FM_CARD_END` tail for the
+   outro cut) and rely on media handles on both sides of the cut so Premiere centers the
+   dissolve across the cut (intro tail handle: 30 cloned frames; outro head handle: 30 cloned
+   frames with `outroSourceInFrames = 30`). Without outgoing intro tail handles Premiere
+   squeezed the intro*card transition before the cut (fade to lower track); without incoming
+   outro head handles the cardEnd*outro transition sat after the cut. The handles make both
+   cuts genuine clip-to-clip dissolves instead of fades to/from the layer below.
    Each spot is conditional on the participating blocks existing and `transitionFrames > 0`.
    Missing QE/transition → warning `TRANSITIONS_UNAVAILABLE` / `TRANSITION_UNAVAILABLE`; an
    `addTransition` failure → warning `TRANSITION_FAILED`; every spot is reported in
@@ -259,7 +271,7 @@ isManaged, nodeId } ], tracks: [ { name, trackType, trackIndex, clipCount, track
 `TEMPLATE_IMPORT_FAILED`, `TEMPLATE_IMPORT_AMBIGUOUS`, `TEMPLATE_AMBIGUOUS`,
 `NAME_CONFLICT_TEMPLATE`, `UNSUPPORTED_CREATE`, `RENAME_FAILED`, `BIN_FAILED`,
 `UNSUPPORTED_OVERWRITE`, `UNSUPPORTED_MOVE`, `EMPTY_CONTENT`, `TRACK_OCCUPIED`, `SCAN_FAILED`,
-`ASSET_MISSING`, `ASSET_IMPORT_FAILED`, `SET_OUTPOINT_FAILED`, `MEDIA_TOO_SHORT`,
+`ASSET_MISSING`, `ASSET_IMPORT_FAILED`, `SET_INPOINT_FAILED`, `SET_OUTPOINT_FAILED`, `MEDIA_TOO_SHORT`,
 `REMOVE_FAILED`, `MOVE_FAILED`, `PLACEMENT_FAILED`, `PLACEMENT_VERIFICATION_FAILED`,
 `UNSUPPORTED_EXPORT`, `PRESET_NOT_FOUND`, `OUTPUT_DIR_MISSING`, `EXPORT_FAILED`,
 `EXPORT_NO_OUTPUT`, `INTERNAL`. Warnings: `INTRO_CLAMPED`, `OUTRO_CLAMPED`,

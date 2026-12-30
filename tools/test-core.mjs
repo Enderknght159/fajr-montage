@@ -776,7 +776,7 @@ test('controller: prepare → arrange → export full flow with fake host/genera
     logoPath: path.join(lib.dir, 'assets', 'logos', 'tafsir.png'),
     baseThumbPath: ''
   });
-  assert.deepEqual(p.timing, { introFrames: 317, frontCardFrames: 150, endCardFrames: 90, outroFrames: 256, fps: 30 });
+  assert.deepEqual(p.timing, { introFrames: 317, frontCardFrames: 150, endCardFrames: 90, outroFrames: 256, introSourceInFrames: 0, outroSourceInFrames: 0, fps: 30 });
   assert.equal('bins' in p, false); // library defines no bins → omitted
   // project state persisted under sha1(projectPath)
   const stateFile = path.join(appData, 'state', cep.sha1('C:\\Projects\\Fajr\\Fajr.prproj') + '.json');

@@ -115,7 +115,15 @@ node tools/test-library.mjs
 
 * `version` `1.0.0`, `generatorVersion` `1.0.0`.
 * `defaults` — fps/width/height, the four frame counts, and `introSource` / `outroSource` ranges.
-* `media.original|intro|outro` — path, source range, frames, fps, duration, codecs, audio, `sizeBytes`.
+* `media.original|intro|outro` — path, source range, usable `frames` (317 / 256), fps,
+  duration, codecs, audio, `sizeBytes`, plus handle metadata: `totalFrames` (347 / 286),
+  `handleFrames` (30), `handleHeadFrames`/`handleTailFrames`, `sourceInFrames` (0 for intro,
+  30 for outro), `fileDurationSec`. The file `intro.mp4` = 317 real frames + 30 cloned tail
+  handle frames; `outro.mp4` = 30 cloned head handle frames + 256 real frames. `defaults`
+  carries `handleFrames`, `introSourceInFrames: 0`, `outroSourceInFrames: 30`; the panel sends
+  the two offsets to the host so it trims each clip to its usable range while leaving the
+  handles outside the clip in/out for centered Cross Dissolve transitions on the cuts
+  (intro×first card, second card×outro).
 * `generator` — `name`, `version`, `source` (hub path), `vendor`, `api`, `assetsBase`,
   `fonts[]`, `plates{}` (6 keys, no usul), `baseImage`, `output` (1920x1080 `image/png`).
 * `hubData` — `path`, `generatedAt`, `counts` (days 325, active_days 247, lessons 748, sermons 62, fatwas 160).

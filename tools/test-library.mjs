@@ -150,12 +150,21 @@ test('assets: every file referenced by library.json exists and is valid', () => 
   assert.equal(lib.media.original.path, 'library/media/intro_outro.mp4');
   if (!lib.media.intro.pending) {
     assert.equal(lib.media.intro.path, 'library/media/intro/intro.mp4');
-    assert.equal(lib.media.intro.frames, 317);
+    assert.equal(lib.media.intro.frames, 317, 'usable intro frames');
+    assert.equal(lib.media.intro.handleTailFrames, 30, 'intro tail handle frames');
+    assert.equal(lib.media.intro.sourceInFrames, 0);
+    assert.equal(lib.media.intro.totalFrames, 347);
   }
   if (!lib.media.outro.pending) {
     assert.equal(lib.media.outro.path, 'library/media/outro/outro.mp4');
-    assert.equal(lib.media.outro.frames, 256);
+    assert.equal(lib.media.outro.frames, 256, 'usable outro frames');
+    assert.equal(lib.media.outro.handleHeadFrames, 30, 'outro head handle frames');
+    assert.equal(lib.media.outro.sourceInFrames, 30);
+    assert.equal(lib.media.outro.totalFrames, 286);
   }
+  assert.equal(lib.defaults.handleFrames, 30);
+  assert.equal(lib.defaults.introSourceInFrames, 0);
+  assert.equal(lib.defaults.outroSourceInFrames, 30);
   // The export preset (library/presets/default.epr) is a documented placeholder owned by
   // another worker; it is intentionally not part of the referenced assets checked above.
 });
@@ -278,16 +287,16 @@ test('extension/assets/generator: fonts, 6 plates and base background present', 
 /* Video specs (skipped automatically when ffprobe is not installed)  */
 /* ------------------------------------------------------------------ */
 
-test('video: intro.mp4 = 317 frames, outro.mp4 = 256 frames @ 30 fps 1920x1080 H.264/AAC', (t) => {
+test('video: intro.mp4 = 317 + 30 tail handle frames, outro.mp4 = 30 head handle frames + 256 @ 30 fps 1080p H.264/AAC', (t) => {
   if (!findFfprobe() || lib.media.intro.pending || lib.media.outro.pending) {
     t.skip('ffprobe unavailable or intro/outro split pending');
     return;
   }
   const checks = [
-    [lib.media.intro.path, 317],
-    [lib.media.outro.path, 256],
+    [lib.media.intro.path, 347, 317],
+    [lib.media.outro.path, 286, 256],
   ];
-  for (const [rel, frames] of checks) {
+  for (const [rel, frames, usable] of checks) {
     const info = ffprobe(rel);
     assert.ok(info, `ffprobe ${rel}`);
     const v = info.streams.find((s) => s.codec_type === 'video');
@@ -298,7 +307,8 @@ test('video: intro.mp4 = 317 frames, outro.mp4 = 256 frames @ 30 fps 1920x1080 H
     assert.equal(Number(v.height), 1080);
     assert.equal(v.r_frame_rate, '30/1');
     assert.equal(v.avg_frame_rate, '30/1');
-    assert.equal(Number(v.nb_read_frames), frames, `${rel} frame count`);
+    assert.equal(Number(v.nb_read_frames), frames, `${rel} frame count (usable + handles)`);
+    assert.equal(frames - usable, 30, `${rel} carries 30 handle frames`);
     assert.equal(v.pix_fmt, 'yuv420p');
     assert.ok(a, `${rel} has audio`);
     assert.equal(a.codec_name, 'aac');

@@ -17,7 +17,10 @@
     "outroSource": {
       "inSec": 12.266667,
       "outSec": 20.8
-    }
+    },
+    "handleFrames": 30,
+    "introSourceInFrames": 0,
+    "outroSourceInFrames": 30
   },
   "media": {
     "original": {
@@ -40,8 +43,14 @@
       "sourceInSec": 0,
       "sourceOutSec": 10.566667,
       "frames": 317,
+      "sourceInFrames": 0,
+      "handleFrames": 30,
+      "handleHeadFrames": 0,
+      "handleTailFrames": 30,
+      "totalFrames": 347,
       "fps": "30/1",
       "durationSec": 10.566667,
+      "fileDurationSec": 11.566667,
       "width": 1920,
       "height": 1080,
       "videoCodec": "h264",
@@ -51,15 +60,21 @@
         "sampleRate": 48000,
         "channels": 2
       },
-      "sizeBytes": 3392681
+      "sizeBytes": 3742971
     },
     "outro": {
       "path": "library/media/outro/outro.mp4",
       "sourceInSec": 12.266667,
       "sourceOutSec": 20.8,
       "frames": 256,
+      "sourceInFrames": 30,
+      "handleFrames": 30,
+      "handleHeadFrames": 30,
+      "handleTailFrames": 0,
+      "totalFrames": 286,
       "fps": "30/1",
       "durationSec": 8.533333,
+      "fileDurationSec": 9.533333,
       "width": 1920,
       "height": 1080,
       "videoCodec": "h264",
@@ -69,7 +84,7 @@
         "sampleRate": 48000,
         "channels": 2
       },
-      "sizeBytes": 2613269
+      "sizeBytes": 2884303
     }
   },
   "generator": {

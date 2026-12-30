@@ -331,7 +331,10 @@ function makeEnv(cfg = {}) {
     setInPoint(v, mediaType) {
       if (env.cfg.inPointThrows) { throw new Error("setInPoint not supported"); }
       if (env.cfg.inPointNoop) { return 0; }
-      this._srcIn = 0;
+      let n = Number(v);
+      if (!isFinite(n)) { return 0; }
+      if (env.cfg.inPointUnits === "seconds") { n = Math.round(n * TICKS); }
+      this._srcIn = Math.round(n);
       return 0;
     }
     setOutPoint(v, mediaType) {
@@ -1176,6 +1179,43 @@ test("arrangeSequence overlays the title blocks on the content and adds six Cros
   const a1 = env.target._at[0]._clips[0];
   eq(v1._start, a1._start, "audio stays in sync with content");
   eq(v1._start, F(60), "content untouched at its original start");
+});
+
+test("arrangeSequence honours handle frames: intro trims to 0..requested (tail handle left), outro starts after pre-roll", () => {
+  const env = makeFixture();
+  env.mediaDurations[env.paths.intro] = 75 * F30; // 30 requested + 45 handle frames available at the tail
+  env.mediaDurations[env.paths.outro] = 60 * F30; // 15 head handle + 30 requested + 15 tail available
+  const timing = Object.assign(TIMING(), { introSourceInFrames: 0, outroSourceInFrames: 15 });
+  const r = callHost(env, "arrangeSequence", arrangePayload(env, { timing }));
+  eq(r.resp.ok, true, JSON.stringify(r.resp));
+  deepEq(layoutF(env.target), standardLayoutF(), "layout unchanged with handle media");
+  eq(findProjectItem(env, env.paths.intro)._srcIn, 0, "intro usable range starts at 0");
+  eq(findProjectItem(env, env.paths.intro)._srcOut, F(30), "intro out point = requested, leaving a 45f tail handle");
+  eq(findProjectItem(env, env.paths.outro)._srcIn, F(15), "outro starts after 15 head handle frames");
+  eq(findProjectItem(env, env.paths.outro)._srcOut, F(45), "outro out point = baseIn + requested (15 + 30)");
+  eq(findProjectItem(env, env.paths.outro)._srcOut - findProjectItem(env, env.paths.outro)._srcIn, F(30), "outro visible clip = 30f");
+  chk(env.transitions.every((t) => t.frames === 30), "transitions remain 30 frames");
+  /* idempotent with handle offsets */
+  const r2 = callHost(env, "arrangeSequence", arrangePayload(env, { timing }));
+  eq(r2.resp.ok, true, JSON.stringify(r2.resp));
+  deepEq(layoutF(env.target), standardLayoutF(), "idempotent with handles");
+  eq(findProjectItem(env, env.paths.outro)._srcIn, F(15));
+  eq(findProjectItem(env, env.paths.outro)._srcOut, F(45));
+});
+
+test("arrangeSequence fails with SET_INPOINT_FAILED before mutating when the pre-roll in point is refused", () => {
+  for (const cfg of [{ inPointNoop: true }, { inPointThrows: true }]) {
+    const env = makeFixture({ cfg });
+    env.mediaDurations[env.paths.outro] = 60 * F30;
+    const before = layoutF(env.target);
+    const timing = Object.assign(TIMING(), { outroSourceInFrames: 15 });
+    const r = callHost(env, "arrangeSequence", arrangePayload(env, { timing }));
+    eq(r.resp.ok, false);
+    eq(r.resp.error.code, "SET_INPOINT_FAILED", JSON.stringify(r.resp.error));
+    eq(r.resp.error.details.asset, "outro");
+    eq(r.resp.error.details.requestedTicks, F(15));
+    deepEq(layoutF(env.target), before, "sequence untouched");
+  }
 });
 
 test("arrangeSequence is idempotent (second and third call yield the same layout and transitions)", () => {
