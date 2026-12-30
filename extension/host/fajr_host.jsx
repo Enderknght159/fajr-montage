@@ -1897,7 +1897,12 @@ var FajrHost = (function () {
                 var domClip = placedClips[spec.tag] || null;
                 var qClip = qeFindClip(qTrack, domClip);
                 if (!qClip) { throw new Error("QE clip not found for " + spec.tag + " on V" + (trackIndex + 1)); }
-                qClip.addTransition(trans, spec.atEnd, String(layout.frames), "0", 0.5, true, true);
+                /* Live Premiere 22.2: the second argument of QE QClip.addTransition selects the clip
+                   HEAD (true puts the dissolved side at the clip start, false at the clip end). Our
+                   spec.atEnd is the intended side (true = tail), so pass its inverse: a tail fade
+                   sits on the last frames of FM_INTRO / FM_CARD_START / FM_OVERLAY and a head fade
+                   on the first frames of FM_OVERLAY / FM_CARD_END / FM_OUTRO. */
+                qClip.addTransition(trans, !spec.atEnd, String(layout.frames), "0", 0.5, true, true);
                 sleepMs(150);
                 r.applied = true;
             } catch (eT) {

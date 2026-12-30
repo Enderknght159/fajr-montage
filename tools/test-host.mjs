@@ -648,11 +648,15 @@ function makeFixture(o = {}) {
           return {
             type: "Clip",
             start: { ticks: String(c.start.ticks) },
-            addTransition: (trans, atEnd, frames, alignment, midpoint, a, b) => {
+            addTransition: (trans, rawArg, frames, alignment, midpoint, a, b) => {
               if (env.cfg.transitionThrows) { throw new Error("simulated addTransition failure"); }
+              /* Live Premiere 22.2: the second argument selects the clip HEAD (true = start,
+                 false = end), so the side where Premiere actually places the dissolve is the
+                 inverse of the raw argument. */
+              const atEnd = !rawArg;
               env.transitions.push({
                 sequence: seq.name, trackIndex, clipName: c.name, clipStartTicks: String(c.start.ticks),
-                atEnd: !!atEnd, frames: Number(frames), transitionName: trans && trans.name,
+                atEnd, rawArg: !!rawArg, frames: Number(frames), transitionName: trans && trans.name,
                 args: [frames, alignment, midpoint, a, b]
               });
             }
@@ -1160,6 +1164,7 @@ test("arrangeSequence overlays the title blocks on the content and adds six Cros
   for (const [ti, tag, atEnd] of expectTrans) {
     const t = byLabel[[ti, tag, atEnd ? "end" : "start"].join("|")];
     chk(!!t, "transition at " + tag + " " + (atEnd ? "tail" : "head"));
+    eq(t.rawArg, !atEnd, "QE second argument inverted (true = clip head, false = clip tail)");
     eq(t.sequence, "درس 1");
     eq(t.frames, 30);
     eq(t.transitionName, "Cross Dissolve");

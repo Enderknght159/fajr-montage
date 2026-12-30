@@ -237,12 +237,19 @@ All layout math is integer ticks (`Time` base 254016000000 ticks/s). `frameTicks
 8. **Transitions** (Cross Dissolve, `transitionFrames` each) through the QE DOM
    (`app.enableQE()`, `qe.project.getVideoTransitionByName("Cross Dissolve")`,
    `qeSeq.getVideoTrackAt(index)`, matching the QE clip by DOM start ticks,
-   `qClip.addTransition(transition, atEnd, String(frames), "0", 0.5, true, true)`):
+   `qClip.addTransition(transition, atHead, String(frames), "0", 0.5, true, true)`):
    - `FM_INTRO` **tail** (V4, `intro-out`: fades the intro out over the start card beneath),
    - `FM_CARD_START` **tail** (V3, `cardStart-out`: fades the start card to the content),
    - `FM_OVERLAY` **head** (`overlay-in`) and **tail** (`overlay-out`) on V3,
    - `FM_CARD_END` **head** (V3, `cardEnd-in`: fades the end card in over the content),
    - `FM_OUTRO` **head** (V4, `outro-in`: fades the outro in over the end card beneath).
+   **Important QE detail (verified live on Premiere 22.2):** the second argument of
+   `QClip.addTransition` selects the clip **head** (`true` = start of the clip, `false` = end),
+   the opposite of what its usual `atEnd` name suggests. The host therefore passes
+   `!spec.atEnd` (`false` for the tail fades on `FM_INTRO`/`FM_CARD_START`/`FM_OVERLAY`, `true`
+   for the head fades on `FM_OVERLAY`/`FM_CARD_END`/`FM_OUTRO`); otherwise the four outer fades
+   landed on the outer edges of the clips (intro fade-in, outro fade-out, cardStart fade-in,
+   cardEnd fade-out). `summary.transitions[].atEnd` still reports the intended side.
    Nothing is added on the head of `FM_INTRO`/`FM_CARD_START`, on the tail of `FM_CARD_END`/
    `FM_OUTRO`, or on the content. These are **one-sided** Cross Dissolves (the Dom clip has only
    an outgoing or only an incoming side because the opposite layer lives on the other track or
