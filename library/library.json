@@ -1,0 +1,232 @@
+{
+  "name": "fajr-montage-library",
+  "version": "1.0.0",
+  "generatorVersion": "1.0.0",
+  "defaults": {
+    "fps": 30,
+    "width": 1920,
+    "height": 1080,
+    "introFrames": 317,
+    "outroFrames": 256,
+    "frontCardFrames": 150,
+    "endCardFrames": 90,
+    "introSource": {
+      "inSec": 0,
+      "outSec": 10.566667
+    },
+    "outroSource": {
+      "inSec": 12.266667,
+      "outSec": 20.8
+    }
+  },
+  "media": {
+    "original": {
+      "path": "library/media/intro_outro.mp4",
+      "width": 1920,
+      "height": 1080,
+      "frameRate": "24000/1001",
+      "frames": 499,
+      "durationSec": 20.812458,
+      "videoCodec": "h264",
+      "audio": {
+        "codec": "aac",
+        "sampleRate": 48000,
+        "channels": 2
+      },
+      "sizeBytes": 26780732
+    },
+    "intro": {
+      "path": "library/media/intro/intro.mp4",
+      "sourceInSec": 0,
+      "sourceOutSec": 10.566667,
+      "frames": 317,
+      "fps": "30/1",
+      "durationSec": 10.566667,
+      "width": 1920,
+      "height": 1080,
+      "videoCodec": "h264",
+      "pixelFormat": "yuv420p",
+      "audio": {
+        "codec": "aac",
+        "sampleRate": 48000,
+        "channels": 2
+      },
+      "sizeBytes": 3392681
+    },
+    "outro": {
+      "path": "library/media/outro/outro.mp4",
+      "sourceInSec": 12.266667,
+      "sourceOutSec": 20.8,
+      "frames": 256,
+      "fps": "30/1",
+      "durationSec": 8.533333,
+      "width": 1920,
+      "height": 1080,
+      "videoCodec": "h264",
+      "pixelFormat": "yuv420p",
+      "audio": {
+        "codec": "aac",
+        "sampleRate": 48000,
+        "channels": 2
+      },
+      "sizeBytes": 2613269
+    }
+  },
+  "generator": {
+    "name": "fajr-thumbnails",
+    "version": "1.0.0",
+    "source": "fajr-hub/assets/js/thumbnails.js",
+    "vendor": "extension/js/vendor/fajr-thumbnails.js",
+    "api": "extension/js/generator.js",
+    "assetsBase": "extension/assets/generator",
+    "fonts": [
+      "fonts/HacenAlgeriaHD.ttf",
+      "fonts/HacenAlgeria.ttf",
+      "fonts/HacenAlgeria-Bold.ttf"
+    ],
+    "plates": {
+      "tafsir": "thumbs/tafsir.webp",
+      "hadith": "thumbs/hadith.webp",
+      "fikh": "thumbs/fikh.webp",
+      "term": "thumbs/term.webp",
+      "sufi": "thumbs/sufi.webp",
+      "nahw": "thumbs/nahw.webp"
+    },
+    "baseImage": "img/bg.webp",
+    "output": {
+      "width": 1920,
+      "height": 1080,
+      "type": "image/png"
+    }
+  },
+  "hubData": {
+    "path": "library/hub-data/app-data.json",
+    "generatedAt": "2026-12-13T09:35:23+00:00",
+    "counts": {
+      "days": 325,
+      "active_days": 247,
+      "lessons": 748,
+      "sermons": 62,
+      "fatwas": 160
+    }
+  },
+  "exportPreset": {
+    "path": "library/presets/default.epr",
+    "status": "pending",
+    "note": "Placeholder: default.epr is added later by the preset worker; not created by build-library."
+  },
+  "subjects": [
+    {
+      "subjectKey": "tafsir",
+      "generatorSubjectKey": "tafsir",
+      "sequenceLabel": "تفسير",
+      "hubName": "التفسير",
+      "book": "كتاب تفسير آيات الأحكام",
+      "overlay": "library/assets/overlays/tafsir.png",
+      "logo": "library/assets/logos/tafsir.png",
+      "baseThumb": "library/assets/thumbs/tafsir.png",
+      "intro": "library/media/intro/intro.mp4",
+      "outro": "library/media/outro/outro.mp4",
+      "introFrames": 317,
+      "outroFrames": 256,
+      "frontCardFrames": 150,
+      "endCardFrames": 90
+    },
+    {
+      "subjectKey": "hadith",
+      "generatorSubjectKey": "hadith",
+      "sequenceLabel": "حديث",
+      "hubName": "الحديث",
+      "book": "كتاب طرح التثريب في شرح التقريب",
+      "overlay": "library/assets/overlays/hadith.png",
+      "logo": "library/assets/logos/hadith.png",
+      "baseThumb": "library/assets/thumbs/hadith.png",
+      "intro": "library/media/intro/intro.mp4",
+      "outro": "library/media/outro/outro.mp4",
+      "introFrames": 317,
+      "outroFrames": 256,
+      "frontCardFrames": 150,
+      "endCardFrames": 90
+    },
+    {
+      "subjectKey": "fikh",
+      "generatorSubjectKey": "fikh",
+      "sequenceLabel": "فقه",
+      "hubName": "الفقه",
+      "book": "كتاب فتح المعين بشرح قرَّة العين",
+      "overlay": "library/assets/overlays/fikh.png",
+      "logo": "library/assets/logos/fikh.png",
+      "baseThumb": "library/assets/thumbs/fikh.png",
+      "intro": "library/media/intro/intro.mp4",
+      "outro": "library/media/outro/outro.mp4",
+      "introFrames": 317,
+      "outroFrames": 256,
+      "frontCardFrames": 150,
+      "endCardFrames": 90
+    },
+    {
+      "subjectKey": "term",
+      "generatorSubjectKey": "term",
+      "sequenceLabel": "مصطلح",
+      "hubName": "مصطلح الحديث",
+      "book": "كتاب نزهة النظر في شرح نخبة الفكر",
+      "overlay": "library/assets/overlays/term.png",
+      "logo": "library/assets/logos/term.png",
+      "baseThumb": "library/assets/thumbs/term.png",
+      "intro": "library/media/intro/intro.mp4",
+      "outro": "library/media/outro/outro.mp4",
+      "introFrames": 317,
+      "outroFrames": 256,
+      "frontCardFrames": 150,
+      "endCardFrames": 90
+    },
+    {
+      "subjectKey": "sufi",
+      "generatorSubjectKey": "sufi",
+      "sequenceLabel": "تصوف",
+      "hubName": "التصوف",
+      "book": "كتاب التعرُّف لمذهب أهل التَّتصوف",
+      "overlay": "library/assets/overlays/sufi.png",
+      "logo": "library/assets/logos/sufi.png",
+      "baseThumb": null,
+      "intro": "library/media/intro/intro.mp4",
+      "outro": "library/media/outro/outro.mp4",
+      "introFrames": 317,
+      "outroFrames": 256,
+      "frontCardFrames": 150,
+      "endCardFrames": 90
+    },
+    {
+      "subjectKey": "nahw",
+      "generatorSubjectKey": "nahw",
+      "sequenceLabel": "نحو",
+      "hubName": "النحو",
+      "book": "كتاب الإعراب عن قواعد الإعراب",
+      "overlay": "library/assets/overlays/nahw.png",
+      "logo": "library/assets/logos/nahw.png",
+      "baseThumb": null,
+      "intro": "library/media/intro/intro.mp4",
+      "outro": "library/media/outro/outro.mp4",
+      "introFrames": 317,
+      "outroFrames": 256,
+      "frontCardFrames": 150,
+      "endCardFrames": 90
+    },
+    {
+      "subjectKey": "usul",
+      "generatorSubjectKey": "usul",
+      "sequenceLabel": "أصول",
+      "hubName": "أصول الفقه",
+      "book": "كتاب سلم الوصول إلى علم الأصول",
+      "overlay": "library/assets/overlays/usul.png",
+      "logo": "library/assets/logos/usul.png",
+      "baseThumb": null,
+      "intro": "library/media/intro/intro.mp4",
+      "outro": "library/media/outro/outro.mp4",
+      "introFrames": 317,
+      "outroFrames": 256,
+      "frontCardFrames": 150,
+      "endCardFrames": 90
+    }
+  ]
+}
