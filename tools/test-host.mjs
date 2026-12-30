@@ -225,6 +225,7 @@ test("docs/HOST.md exists and documents the protocol, algorithm and live-test ch
 function makeEnv(cfg = {}) {
   const env = {
     cfg, seqCounter: 0, mediaDurations: {}, pack: { byId: {}, sequences: [] },
+    pendingImports: [],
     calls: { importSequences: [], importFiles: [], exportDirect: [], overwriteClip: 0, move: 0, setOutPoint: [] },
   };
 
@@ -281,7 +282,17 @@ function makeEnv(cfg = {}) {
       this._srcOut = null;
       this._parent = null;
     }
-    get children() { return coll(this._children || [], "numItems"); }
+    get children() {
+      /* Simulates Premiere exposing an imported item only a few tree walks after importFiles returned. */
+      if (env.pendingImports && env.pendingImports.length) {
+        for (let i = env.pendingImports.length - 1; i >= 0; i--) {
+          const p = env.pendingImports[i];
+          p.wait -= 1;
+          if (p.wait <= 0) { addChild(p.bin || env.project.rootItem, p.item); env.pendingImports.splice(i, 1); }
+        }
+      }
+      return coll(this._children || [], "numItems");
+    }
     get name() { return this._name; }
     set name(v) {
       if (this.seq) {
@@ -514,6 +525,9 @@ function makeEnv(cfg = {}) {
     importFiles(paths, suppressUI, targetBin, numbered) {
       env.calls.importFiles.push({ paths: paths.slice(0), targetBinName: targetBin ? targetBin.name : null });
       if (env.cfg.importFilesFails) { return false; }
+      if (env.cfg.importFilesThrows) { throw new Error("simulated importFiles exception"); }
+      if (env.cfg.importFilesFailsInBin && targetBin && targetBin !== this.rootItem) { return false; }
+      if (env.cfg.importFilesLies) { return true; }
       for (const p of paths) {
         if (/\.prproj$/i.test(p)) {
           if (env.cfg.importFilesImportsTemplate && env.pack) {
@@ -523,9 +537,13 @@ function makeEnv(cfg = {}) {
         }
         const nat = (env.mediaDurations[p] !== undefined) ? env.mediaDurations[p] : (env.cfg.defaultNaturalTicks === undefined ? 150 * F30 : env.cfg.defaultNaturalTicks);
         const it = new Item({ name: path.basename(p), mediaPath: p, naturalTicks: nat, type: "CLIP" });
-        addChild(targetBin || this.rootItem, it);
+        if (env.cfg.importFilesDelayedPolls) {
+          env.pendingImports.push({ item: it, bin: targetBin || this.rootItem, wait: env.cfg.importFilesDelayedPolls });
+        } else {
+          addChild(targetBin || this.rootItem, it);
+        }
       }
-      return true;
+      return env.cfg.importFilesReturnsUndefined ? undefined : true;
     }
     importSequences(p, ids) {
       env.calls.importSequences.push({ path: p, ids: ids ? ids.slice(0) : ids });
@@ -1324,6 +1342,65 @@ test("arrangeSequence reports ASSET_MISSING and leaves the sequence untouched", 
   eq(r.resp.error.code, "ASSET_MISSING");
   eq(r.resp.error.details.asset, "intro");
   deepEq(layoutF(env.target), before, "untouched");
+});
+
+test("arrangeSequence waits for an asynchronous importFiles (item appears a few polls later)", () => {
+  const env = makeFixture({ cfg: { importFilesDelayedPolls: 3 } });
+  const r = callHost(env, "arrangeSequence", arrangePayload(env));
+  eq(r.resp.ok, true, JSON.stringify(r.resp));
+  deepEq(layoutF(env.target), standardLayoutF(), "standard layout despite delayed items");
+  eq(env.pendingImports.length, 0, "all delayed asset items became visible");
+  const assetsBin = findBinByName(env, "Fajr Montage Assets");
+  eq(assetsBin._children.filter((c) => c.type === "CLIP").length, 5, "5 assets imported into assets bin");
+  for (const k of ["intro", "outro", "overlay", "cardStart", "cardEnd"]) {
+    eq(countProjectItems(env, env.paths[k]), 1, "asset imported exactly once: " + k);
+  }
+});
+
+test("arrangeSequence falls back to importing in the project root when the assets bin import fails", () => {
+  const env = makeFixture({ cfg: { importFilesFailsInBin: true } });
+  const r = callHost(env, "arrangeSequence", arrangePayload(env));
+  eq(r.resp.ok, true, JSON.stringify(r.resp));
+  deepEq(layoutF(env.target), standardLayoutF(), "standard layout after root fallback");
+  eq(env.calls.importFiles.length, 10, "2 attempts per asset (bin failed, root succeeded)");
+  eq(env.calls.importFiles[0].targetBinName, "Fajr Montage Assets");
+  eq(env.calls.importFiles[1].targetBinName, "Root Bin");
+  const assetsBin = findBinByName(env, "Fajr Montage Assets");
+  eq(assetsBin._children.filter((c) => c.type === "CLIP").length, 5, "root-imported assets moved into the assets bin");
+  for (const k of ["intro", "outro", "overlay", "cardStart", "cardEnd"]) {
+    eq(countProjectItems(env, env.paths[k]), 1, "no duplicate asset: " + k);
+  }
+});
+
+test("arrangeSequence reports why import failed (import-failed / imported-item-not-found / import-exception)", () => {
+  let env = makeFixture({ cfg: { importFilesFails: true } });
+  let before = layoutF(env.target);
+  let r = callHost(env, "arrangeSequence", arrangePayload(env));
+  eq(r.resp.ok, false);
+  eq(r.resp.error.code, "ASSET_IMPORT_FAILED");
+  eq(r.resp.error.details.asset, "intro");
+  eq(r.resp.error.details.reason, "import-failed");
+  eq(r.resp.error.details.attempts.length, 3, "bin, root and forward-slash fallback attempted");
+  eq(r.resp.error.details.attempts[0].mode, "bin");
+  eq(r.resp.error.details.attempts[1].mode, "root");
+  eq(r.resp.error.details.attempts[0].returned, "false");
+  chk(String(r.resp.error.message).indexOf("import-failed") >= 0, "message names the reason");
+  deepEq(layoutF(env.target), before, "sequence untouched on failure");
+
+  env = makeFixture({ cfg: { importFilesLies: true } });
+  r = callHost(env, "arrangeSequence", arrangePayload(env));
+  eq(r.resp.ok, false);
+  eq(r.resp.error.code, "ASSET_IMPORT_FAILED");
+  eq(r.resp.error.details.reason, "imported-item-not-found");
+  eq(r.resp.error.details.attempts.length, 3);
+  eq(r.resp.error.details.attempts[0].returned, "true");
+
+  env = makeFixture({ cfg: { importFilesThrows: true } });
+  r = callHost(env, "arrangeSequence", arrangePayload(env));
+  eq(r.resp.ok, false);
+  eq(r.resp.error.code, "ASSET_IMPORT_FAILED");
+  eq(r.resp.error.details.reason, "import-exception");
+  chk(String(r.resp.error.details.message).indexOf("simulated importFiles exception") >= 0, "exception message kept");
 });
 
 test("arrangeSequence clamps a too-long intro to the media length and warns INTRO_CLAMPED", () => {

@@ -616,6 +616,45 @@ var FajrHost = (function () {
         return false;
     }
 
+    /*
+     * Media import is the fragile corner of the Premiere ExtendScript API:
+     *  - importFiles may return true but expose the new project item only a
+     *    moment later (or only after Premiere finishes parsing/conforming);
+     *  - importing straight into a freshly created bin can fail on some
+     *    builds, while importing into the project root succeeds;
+     *  - a boolean return value alone is not trustworthy.
+     * Strategy: try the assets bin first, then the project root (and a
+     * forward-slash path variant), poll a bounded number of times for the
+     * project item after every attempt, and move a root-imported item into
+     * the assets bin afterwards. The raw bool returned by importFiles is
+     * reported for diagnostics but never trusted on its own.
+     */
+    var IMPORT_POLL_TRIES = 20;
+    var IMPORT_POLL_STEP_MS = 200;
+
+    function sleepMs(ms) {
+        try {
+            if (typeof $ !== "undefined" && $ && typeof $.sleep === "function") { $.sleep(ms); }
+        } catch (e) {}
+    }
+
+    function waitForProjectMedia(project, key, tries, stepMs) {
+        for (var i = 0; i < tries; i++) {
+            var found = findItemByMediaPath(project, key);
+            if (found) { return found; }
+            if (i < tries - 1) { sleepMs(stepMs); }
+        }
+        return null;
+    }
+
+    function briefValue(v) {
+        if (v === null) { return "null"; }
+        if (v === undefined) { return "undefined"; }
+        if (typeof v === "boolean") { return v ? "true" : "false"; }
+        if (typeof v === "number") { return isFinite(v) ? String(v) : "NaN"; }
+        return String(v);
+    }
+
     function getOrImportMedia(project, path, binName) {
         if (!path) { return { ok: false, reason: "missing-path" }; }
         var key = pathKey(path);
@@ -623,14 +662,80 @@ var FajrHost = (function () {
         if (existing) { return { ok: true, item: existing, reused: true }; }
         if (!fileOrFolderExists(path)) { return { ok: false, reason: "file-missing", path: path }; }
         var bin = getOrCreateBin(project, project.rootItem, binName);
-        var ok = false;
-        var err = null;
-        try { ok = project.importFiles([path], true, bin, false); } catch (e) { err = safeErrMsg(e); }
-        if (err !== null) { return { ok: false, reason: "import-exception", message: err, path: path }; }
-        if (!ok) { return { ok: false, reason: "import-failed", path: path }; }
-        var imported = findItemByMediaPath(project, key);
-        if (!imported) { return { ok: false, reason: "imported-item-not-found", path: path }; }
-        return { ok: true, item: imported, reused: false };
+        var attempts = [];
+        var lastError = null;
+        var lastReturn = null;
+
+        function attempt(mode, importPath, target, moveToBin) {
+            var result;
+            var error = null;
+            try { result = project.importFiles([importPath], true, target, false); } catch (e) {
+                error = safeErrMsg(e);
+                lastError = error;
+            }
+            if (error === null) { lastReturn = result; }
+            attempts.push({
+                mode: mode,
+                target: (target === project.rootItem) ? "root" : "bin",
+                returned: (error === null) ? briefValue(result) : null,
+                error: error
+            });
+            /* Poll regardless of the raw return value: true can be premature and
+               false/undefined can still be followed by a completed import. */
+            var item = waitForProjectMedia(project, key, IMPORT_POLL_TRIES, IMPORT_POLL_STEP_MS);
+            if (!item) { return null; }
+            var moved = null;
+            if (moveToBin) {
+                moved = "not-attempted";
+                try {
+                    if (hasMethod(item, "moveBin")) {
+                        var mv = item.moveBin(bin);
+                        moved = (mv === 0 || mv === true) ? "ok" : ("moveBin:" + briefValue(mv));
+                    }
+                } catch (e2) { moved = "exception:" + safeErrMsg(e2); }
+                if (moved !== "ok") {
+                    attempts[attempts.length - 1].moveBin = moved;
+                }
+            }
+            return { ok: true, item: item, reused: false, mode: mode, movedBin: moved };
+        }
+
+        /* 1) straight into the assets bin (classic path) */
+        var r1 = attempt("bin", path, bin, false);
+        if (r1) { return r1; }
+
+        /* 2) into the project root, then move into the assets bin */
+        var r2 = attempt("root", path, project.rootItem, true);
+        if (r2) { return r2; }
+
+        /* 3) forward-slash path variant in the root (Windows normalisation quirk) */
+        var fwd = String(path).replace(/\\/g, "/");
+        if (fwd !== String(path)) {
+            var r3 = attempt("root-forward-slashes", fwd, project.rootItem, true);
+            if (r3) { return r3; }
+        }
+
+        /* Failure: classify from the attempts, keeping every detail. */
+        var sawException = false;
+        var sawFalse = false;
+        var sawTruthy = false;
+        for (var ai = 0; ai < attempts.length; ai++) {
+            if (attempts[ai].error !== null) { sawException = true; }
+            else if (attempts[ai].returned === "false") { sawFalse = true; }
+            else { sawTruthy = true; }
+        }
+        var reason;
+        if (sawTruthy) { reason = "imported-item-not-found"; }
+        else if (sawException && !sawFalse) { reason = "import-exception"; }
+        else { reason = "import-failed"; }
+        return {
+            ok: false,
+            reason: reason,
+            message: lastError,
+            lastReturn: (lastReturn === null || lastReturn === undefined) ? null : briefValue(lastReturn),
+            path: path,
+            attempts: attempts
+        };
     }
 
     function firstMediaItem(project) {
@@ -1707,7 +1812,11 @@ var FajrHost = (function () {
             var imp = getOrImportMedia(project, apath, assetsBinName);
             if (!imp.ok) {
                 var code = (imp.reason === "file-missing") ? "ASSET_MISSING" : "ASSET_IMPORT_FAILED";
-                throw new FajrError(code, "Asset '" + spec.label + "' could not be imported.", { asset: spec.label, field: spec.key, path: apath, reason: imp.reason, message: imp.message || null });
+                throw new FajrError(code, "Asset '" + spec.label + "' could not be imported (" + imp.reason + ").", {
+                    asset: spec.label, field: spec.key, path: apath, reason: imp.reason, message: imp.message || null,
+                    lastReturn: (imp.lastReturn === undefined) ? null : imp.lastReturn,
+                    attempts: imp.attempts || []
+                });
             }
             items[spec.tag] = imp.item;
         }

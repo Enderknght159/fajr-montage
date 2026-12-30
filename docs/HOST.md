@@ -173,9 +173,15 @@ All layout math is integer ticks (`Time` base 254016000000 ticks/s). `frameTicks
    track → `EMPTY_CONTENT`. `oldPrefixTicks` = summed duration of the managed `FM_INTRO` and
    `FM_CARD_START` found on the title track.
 3. **Assets** (`assets.introPath … cardEndPath`): existing project items are reused by
-   normalised, case-insensitive media path; otherwise `importFiles([path], true, assetsBin,
-   false)` into `bins.assets` (`ASSET_MISSING` when the file does not exist,
-   `ASSET_IMPORT_FAILED` otherwise).
+   normalised, case-insensitive media path. Otherwise `getOrImportMedia` tries, in order:
+   (a) `project.importFiles([path], true, assetsBin, false)` into `bins.assets`; (b) the same
+   file into `project.rootItem`, then `item.moveBin(assetsBin)`; (c) a forward-slash path
+   variant into the root. After **each** attempt it polls for the project item (20 tries ×
+   200 ms via `$.sleep`) and does not trust `importFiles`' boolean alone (true may be
+   premature, false/undefined may still complete). `ASSET_MISSING` when the file does not
+   exist; `ASSET_IMPORT_FAILED` otherwise, with `details.reason` =
+   `import-failed` | `import-exception` | `imported-item-not-found`, `details.attempts[]`,
+   `details.lastReturn` and `details.message`, and the panel message names the reason.
 4. **Prepare source in/out points** (project panel only, sequence still untouched):
    - stills (`cardStart`, `cardEnd`): `clearIn/OutPoint` to read the natural duration; if longer
      than requested: `setInPoint(0, 4)` then `setOutPoint` to the requested ticks; if the still
