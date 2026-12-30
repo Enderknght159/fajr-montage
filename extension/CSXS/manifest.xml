@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Fajr Montage — CEP 11/12 panel manifest (Premiere Pro 2022 v22 and newer).
+  Bundle id: com.fajrmontage.panel · Extension id: com.fajrmontage.panel.panel
+  Classic scripts only (no ES modules); Node is enabled by the CEF command line flags below.
+-->
+<ExtensionManifest Version="7.0"
+                   ExtensionBundleId="com.fajrmontage.panel"
+                   ExtensionBundleVersion="1.0.0"
+                   ExtensionBundleName="FajrMontage"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <ExtensionList>
+    <Extension Id="com.fajrmontage.panel.panel" Version="1.0.0"/>
+  </ExtensionList>
+  <ExecutionEnvironment>
+    <HostList>
+      <!-- PPRO = Adobe Premiere Pro; 22.0 = 2022, up to any later major. -->
+      <Host Name="PPRO" Version="[22.0,99.9]"/>
+    </HostList>
+    <LocaleList>
+      <Locale Code="All"/>
+    </LocaleList>
+    <RequiredRuntimeList>
+      <!-- CEP 11 ships with Premiere Pro 2022/2023; CEP 12 with 2024/2025. -->
+      <RequiredRuntime Name="CSXS" Version="11.0"/>
+    </RequiredRuntimeList>
+  </ExecutionEnvironment>
+  <DispatchInfoList>
+    <Extension Id="com.fajrmontage.panel.panel">
+      <DispatchInfo>
+        <Resources>
+          <MainPath>./index.html</MainPath>
+          <CEFCommandLine>
+            <Parameter>--enable-nodejs</Parameter>
+            <Parameter>--mixed-context</Parameter>
+          </CEFCommandLine>
+        </Resources>
+        <Lifecycle>
+          <AutoVisible>true</AutoVisible>
+        </Lifecycle>
+        <UI>
+          <Type>Panel</Type>
+          <Menu>مونتاج دروس الفجر — جامع الرفاعي</Menu>
+          <Geometry>
+            <Size>
+              <Width>420</Width>
+              <Height>760</Height>
+            </Size>
+            <MinSize>
+              <Width>360</Width>
+              <Height>560</Height>
+            </MinSize>
+          </Geometry>
+        </UI>
+      </DispatchInfo>
+    </Extension>
+  </DispatchInfoList>
+</ExtensionManifest>
