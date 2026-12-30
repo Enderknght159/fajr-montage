@@ -1,0 +1,28 @@
+# مخرجات البناء والتوزيع (build.ps1 / ISCC)
+dist/
+build/
+
+# سجلات وتقارير مؤقتة
+logs/
+log/
+*.log
+
+# مجلدات مؤقتة
+tmp/
+temp/
+.cache/
+
+# ملفات نظام أو محرر
+Thumbs.db
+Desktop.ini
+.DS_Store
+*.swp
+
+# تبعيات Node (إن استُخدمت لاحقًا)
+node_modules/
+
+# ملاحظة: library/ و extension/ و docs/ و installer/ و tools/ و «project sample/» ليست مستبعدة.
+
+# Hallmark sloplint render output (generated, not committed)
+extension/.hallmark/
+.hallmark/
