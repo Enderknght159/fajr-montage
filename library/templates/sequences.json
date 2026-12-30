@@ -2,31 +2,31 @@
   "sequences": [
     {
       "name": "_FM_TPL_تفسير",
-      "id": "c18754d7-1b0e-5af2-ba78-f15bdd4a764d"
+      "id": "83ac26fe-dd79-4da3-b9ae-295fea005c5d"
     },
     {
       "name": "_FM_TPL_حديث",
-      "id": "d1154a10-bd00-53da-8a5d-de1c8dbb93f1"
+      "id": "79e0a014-1e04-456c-9f8f-6c56df0638b7"
     },
     {
       "name": "_FM_TPL_فقه",
-      "id": "8c785bed-cae3-5509-ad12-5b39c198077a"
+      "id": "f4ba735a-f9c3-417a-9957-9193953505e7"
     },
     {
       "name": "_FM_TPL_مصطلح",
-      "id": "12b6c31b-3b94-5ae3-90ec-e697a1542d9a"
+      "id": "251869a3-2977-4d2d-957c-762d979f29ff"
     },
     {
       "name": "_FM_TPL_تصوف",
-      "id": "cd9b5638-9b48-508b-848f-c568cf91ce8f"
+      "id": "611a8c96-d946-4d2f-b84a-87d9a07ea639"
     },
     {
       "name": "_FM_TPL_نحو",
-      "id": "42190a77-3c77-50eb-b328-fcd6db490b8b"
+      "id": "bbd27b1f-d49d-403b-8f95-8153dbe4b0b6"
     },
     {
       "name": "_FM_TPL_أصول",
-      "id": "41dbe07e-13d1-58a4-856a-09134f2809dc"
+      "id": "10a06763-7e41-415c-9180-e11cd0dbec72"
     }
   ]
 }

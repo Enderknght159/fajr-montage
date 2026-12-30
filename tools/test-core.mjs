@@ -423,7 +423,9 @@ test('controller: public API surface is exactly the 13 UI methods', () => {
 test('controller: naming, rows, statuses and dates from the bundled hub snapshot', async () => {
   assert.equal(thumbs.filenameFor({ subjectKey: 'tafsir', dateISO: '2026-12-30' }), 'التفسير_30-12-2026.png');
   const appData = tmpDir('rows');
-  useCep(appData);
+  // Pin the repo library: when the installer is present on this machine, computePaths()
+  // prefers Documents\Fajr Montage\Library and would hide the bundled repo preset.
+  useCep(appData, { libraryDir: path.join(ROOT, 'library') });
   const win = makeSandbox();
   const ctrl = createController(win);
   const snap = await ctrl.init();

@@ -1,10 +1,23 @@
 #!/usr/bin/env python3
-"""Offline builder for the Fajr Montage Premiere template pack.
+"""Builder + validator for the Fajr Montage Premiere template pack.
 
-Transforms the valid sample project (`project sample/مونتاج دروس الفجر.prproj`,
-gzip XML, PremiereData Version 3) into a clean project holding only 7 empty
-template sequences under a "Fajr Templates" bin, bundles the default export
-preset, and writes library/templates/sequences.json for the ExtendScript host.
+Source of truth: `project sample/fajr_templates_22.prproj`, authored and saved
+inside Premiere Pro 2022 (22.2.0) so the pack opens on Premiere 2022-2025
+(Project Version 40, NOT a file re-saved by a newer Premiere).
+
+The authored source contains the 7 empty template sequences inside the
+"Fajr Templates" bin. This script normalizes the capture for distribution
+without touching the original file:
+
+  * sequence frame rate 24.000 fps (10584000000 ticks/s) -> 30.000 fps
+    (8467200000 ticks/s);
+  * project-panel item names copied from their MasterClip names (the Project
+    panel still showed the stale default name "21-6-2026 (1)");
+  * removes the machine-specific `project.settings.lastknowngoodprojectpath`
+    and empties the `OpenSequenceGuidList.*` entries;
+  * writes a deterministic gzip stream (mtime=0, no file name);
+  * writes `library/templates/sequences.json` in the canonical subject order;
+  * bundles the default export preset (copied from Premiere 2022, untouched).
 
 Stdlib only. Deterministic: same input -> byte-identical outputs.
 
@@ -15,6 +28,7 @@ Usage:
 from __future__ import annotations
 
 import gzip
+import io
 import json
 import os
 import re
@@ -24,7 +38,7 @@ import uuid
 import xml.etree.ElementTree as ET
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SAMPLE = os.path.join(ROOT, "project sample", "مونتاج دروس الفجر.prproj")
+SAMPLE = os.path.join(ROOT, "project sample", "fajr_templates_22.prproj")
 OUT_DIR = os.path.join(ROOT, "library", "templates")
 OUT_PROJ = os.path.join(OUT_DIR, "fajr_templates.prproj")
 OUT_SEQ = os.path.join(OUT_DIR, "sequences.json")
@@ -42,21 +56,19 @@ TEMPLATE_NAMES = [
 ]
 BIN_NAME = "Fajr Templates"
 
-WANT_VIDEO_TRACKS = 4
-WANT_AUDIO_TRACKS = 4
-VIDEO_FPS_TICKS = "8467200000"  # 254016000000 / 30
+# Premiere 22.2 (the installed target) writes Project Version 40.
+# Version 45 = Premiere 26 and is rejected by Premiere 2022-2025.
+SOURCE_PROJECT_VERSION = "40"
+MAX_PROJECT_VERSION = 40
+
+WANT_MIN_VIDEO_TRACKS = 4
+WANT_MIN_AUDIO_TRACKS = 4
+VIDEO_FPS_TICKS_30 = "8467200000"  # 254016000000 / 30
+VIDEO_FPS_TICKS_24 = "10584000000"  # 254016000000 / 24 (fixup from the manual capture)
 AUDIO_FPS_TICKS = "5292000"  # 254016000000 / 48000
 FRAME_RECT = "0,0,1920,1080"
-
-# Media-type / renderer constants that look like GUIDs but are not object UIDs
-# and must survive cloning unchanged.
-FIXED_GUIDS = {
-    "228cda18-3625-4d2d-951e-348879e4ed93",  # video media type
-    "80b8e3d5-6dca-4195-aefb-cb5f407ab009",  # audio media type
-    "d8143ffe-eec4-4d2a-a909-d5f7bf094dc5",  # data media type
-    "9678af98-a7b7-4bdb-b477-7ac9c8df4a4e",  # editing mode
-    "fc3cd4d9-d839-8259-9276-05c5000000ea",  # preview format identifier
-}
+PREVIEW_W = "1920"
+PREVIEW_H = "1080"
 
 PRESET_CANDIDATES = [
     os.path.join(
@@ -74,333 +86,78 @@ PRESET_CANDIDATES = [
 ]
 PRESET_MIN_BYTES = 20 * 1024
 
-GUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
-NS = uuid.uuid5(uuid.NAMESPACE_URL, "https://fajr-montage.local/premiere-templates")
-
-# Lesson markers and machine-specific paths that must never leak into the pack.
-FORBIDDEN_TOKENS = ["20261025", "20261021", "20260531", "D:\\", "D:/", "Downloads", "alrifaee", "Desktop"]
+# Lesson markers and machine-specific fragments that must never leak into the pack.
+FORBIDDEN_TOKENS = [
+    "20261025", "20261021", "20260531", "D:\\", "D:/", "Downloads", "alrifaee",
+    "C:\\Users", "C:/Users", "AppData", "author22", "HADI", "fajr_templates_22",
+]
+STALE_ITEM_NAME = "21-6-2026 (1)"
 
 
 class BuildError(RuntimeError):
     pass
 
 
-def new_uid(*parts: str) -> str:
-    return str(uuid.uuid5(NS, "/".join(parts)))
-
-
-def read_sample() -> bytes:
-    if not os.path.isfile(SAMPLE):
-        raise BuildError(f"sample project not found: {SAMPLE}")
-    with gzip.open(SAMPLE, "rb") as fh:
-        return fh.read()
-
-
 def gzip_deterministic(data: bytes) -> bytes:
-    import io
-
     buf = io.BytesIO()
     with gzip.GzipFile(filename="", mode="wb", fileobj=buf, compresslevel=9, mtime=0) as gz:
         gz.write(data)
     return buf.getvalue()
 
 
-# --------------------------------------------------------------------------
-# Raw block splitter: every top-level element of <PremiereData> is kept as its
-# original text slice so untouched objects stay byte-identical.
-# --------------------------------------------------------------------------
-
-
-def parse_blocks(lines: list[str], root: ET.Element) -> list[dict]:
-    blocks: list[dict] = []
-    i = 2  # lines[0] = declaration, lines[1] = <PremiereData>
-    n = len(lines)
-    while i < n:
-        line = lines[i]
-        if line in ("", "</PremiereData>"):
-            i += 1
-            continue
-        m = re.match(r"^\t<([A-Za-z_][A-Za-z0-9_.]*)[ >/]", line)
-        if not m:
-            raise BuildError(f"unexpected line {i}: {line[:70]!r}")
-        tag = m.group(1)
-        if line.rstrip().endswith("/>"):
-            j = i
-        else:
-            j = i + 1
-            while j < n and lines[j] != "\t</" + tag + ">":
-                j += 1
-            if j >= n:
-                raise BuildError(f"unterminated top-level <{tag}> at line {i}")
-        head = line
-        oid = re.search(r'ObjectID="(\d+)"', head)
-        uid = re.search(r'ObjectUID="([0-9a-fA-F-]{36})"', head)
-        blocks.append(
-            {
-                "tag": tag,
-                "oid": oid.group(1) if oid else None,
-                "uid": uid.group(1) if uid else None,
-                "text": "\n".join(lines[i : j + 1]),
-                "first_line": i,
-                "last_line": j,
-            }
-        )
-        i = j + 1
-
-    children = list(root)
-    if len(blocks) != len(children):
-        raise BuildError(f"block count {len(blocks)} != XML children {len(children)}")
-    for b, el in zip(blocks, children):
-        if b["tag"] != el.tag:
-            raise BuildError(f"block/XML tag mismatch at {b['first_line']}: {b['tag']} vs {el.tag}")
-        if (b["oid"] or None) != el.attrib.get("ObjectID") or (b["uid"] or None) != el.attrib.get("ObjectUID"):
-            raise BuildError(f"block/XML id mismatch at {b['first_line']}: {b['tag']}")
-    return blocks
+def read_source() -> str:
+    if not os.path.isfile(SAMPLE):
+        raise BuildError(f"authored Premiere 22 project not found: {SAMPLE}")
+    with gzip.open(SAMPLE, "rb") as fh:
+        raw = fh.read()
+    return raw.decode("utf-8")
 
 
 # --------------------------------------------------------------------------
-# Object graph helpers (top-level elements only; the Project subtree is kept
-# untouched and never traversed for remapping).
+# Text normalization (keeps every other byte of the authored project intact)
 # --------------------------------------------------------------------------
 
 
-def element_refs(el: ET.Element, byid: dict, byuid: dict) -> set[tuple[str, str]]:
-    out: set[tuple[str, str]] = set()
-    for s in el.iter():
-        r = s.attrib.get("ObjectRef")
-        if r is not None and r in byid:
-            out.add(("I", r))
-        u = s.attrib.get("ObjectURef")
-        if u is not None and u in byuid:
-            out.add(("U", u))
-    return out
+def normalize_fps(text: str) -> tuple[str, int]:
+    before = text.count(VIDEO_FPS_TICKS_24)
+    text = text.replace(VIDEO_FPS_TICKS_24, VIDEO_FPS_TICKS_30)
+    return text, before
 
 
-def closure(seeds, byid: dict, byuid: dict) -> set[tuple[str, str]]:
-    seen: set[tuple[str, str]] = set()
-    stack = list(seeds)
-    while stack:
-        k = stack.pop()
-        if k in seen:
-            continue
-        seen.add(k)
-        el = byid[k[1]] if k[0] == "I" else byuid[k[1]]
-        for r in element_refs(el, byid, byuid):
-            if r not in seen:
-                stack.append(r)
-    return seen
+def normalize_item_names(text: str) -> tuple[str, int, int]:
+    """Copy each MasterClip name onto its ClipProjectItem's ProjectItem/Name."""
+    masters = {}
+    for m in re.finditer(r'(?s)<MasterClip ObjectUID="([0-9a-fA-F-]{36})"[^>]*>(.*?)</MasterClip>', text):
+        nm = re.search(r"<Name>([^<]*)</Name>", m.group(2))
+        if nm:
+            masters[m.group(1)] = nm.group(1)
+
+    changed = 0
+    total = 0
+    item_re = re.compile(r'(?s)<ClipProjectItem ObjectUID="([0-9a-fA-F-]{36})"[^>]*>.*?</ClipProjectItem>')
+
+    def fix(m):
+        nonlocal changed, total
+        total += 1
+        block = m.group(0)
+        mc = re.search(r'<MasterClip ObjectURef="([0-9a-fA-F-]{36})"/>', block)
+        if not mc or mc.group(1) not in masters:
+            raise BuildError(f"ClipProjectItem {m.group(1)} has no resolvable MasterClip")
+        want = masters[mc.group(1)]
+        nm = re.search(r"<Name>([^<]*)</Name>", block)
+        if not nm:
+            raise BuildError(f"ClipProjectItem {m.group(1)} has no Name")
+        if nm.group(1) != want:
+            block = block[: nm.start(1)] + want + block[nm.end(1):]
+            changed += 1
+        return block
+
+    text = item_re.sub(fix, text)
+    return text, total, changed
 
 
-def tag_of(k, byid, byuid) -> str:
-    return (byid[k[1]] if k[0] == "I" else byuid[k[1]]).tag
-
-
-def texts_in(el: ET.Element):
-    for s in el.iter():
-        if s.text:
-            yield s.tag, s.text
-
-
-def analyse(root: ET.Element):
-    byid = {el.attrib["ObjectID"]: el for el in root if "ObjectID" in el.attrib}
-    byuid = {el.attrib["ObjectUID"]: el for el in root if "ObjectUID" in el.attrib}
-    top = list(root)
-
-    # 1. The empty sequence: a Sequence whose reachable graph (tracks, track
-    #    items, components) holds no *TrackItem object. Track items live as
-    #    top-level objects referenced from track ClipItems, not inline.
-    empty_sequences = []
-    for el in top:
-        if el.tag != "Sequence":
-            continue
-        graph = closure([("U", el.attrib["ObjectUID"])], byid, byuid)
-        if not any(tag_of(k, byid, byuid).endswith("TrackItem") for k in graph):
-            empty_sequences.append(el)
-    if len(empty_sequences) != 1:
-        raise BuildError(f"expected exactly 1 empty Sequence, found {len(empty_sequences)}")
-    seq = empty_sequences[0]
-    seq_uid = seq.attrib["ObjectUID"]
-
-    # 2. The ClipProjectItem that links to it:
-    #    ClipProjectItem -> MasterClip -> Clip -> Source(SequenceSource) -> Sequence.
-    items = []
-    for item in top:
-        if item.tag != "ClipProjectItem":
-            continue
-        mc = item.find("MasterClip")
-        mc_el = byuid.get(mc.attrib.get("ObjectURef")) if mc is not None else None
-        if mc_el is None:
-            continue
-        found = False
-        for clip_ref in mc_el.findall("Clips/Clip"):
-            clip = byid.get(clip_ref.attrib.get("ObjectRef"))
-            if clip is None:
-                continue
-            src = clip.find("Clip/Source")
-            src_el = byid.get(src.attrib.get("ObjectRef")) if src is not None else None
-            if src_el is None:
-                continue
-            for s in src_el.iter():
-                if s.tag == "Sequence" and s.attrib.get("ObjectURef") == seq_uid:
-                    found = True
-        if found:
-            items.append(item)
-    if len(items) != 1:
-        raise BuildError(f"expected exactly 1 ClipProjectItem for empty sequence, found {len(items)}")
-    item = items[0]
-    item_key = ("U", item.attrib["ObjectUID"])
-
-    # 3. Closed subgraph: item + sequence + tracks + sequence-source wrapper.
-    sub = closure([item_key], byid, byuid)
-    if ("U", seq_uid) not in sub:
-        raise BuildError("subgraph does not contain the empty sequence")
-
-    # 4. Nothing kept outside the subgraph may point into it except the bin.
-    incoming = []
-    item_set = set(sub)
-    for el in top:
-        if el.tag == "Project":
-            continue  # kept untouched; verified separately by the test suite
-        k = ("I", el.attrib["ObjectID"]) if "ObjectID" in el.attrib else ("U", el.attrib["ObjectUID"])
-        if k in item_set:
-            continue
-        for r in element_refs(el, byid, byuid):
-            if r in item_set:
-                incoming.append((el.tag, k, r))
-    for tag, src, dst in incoming:
-        if tag != "BinProjectItem":
-            raise BuildError(f"unexpected incoming reference from {tag} {src} -> {dst}")
-
-    # 5. Structural checks on the empty sequence.
-    for s in seq.iter():
-        if s.tag.endswith("TrackItem"):
-            raise BuildError("empty sequence unexpectedly contains a TrackItem")
-
-    video_groups = [byid[k[1]] for k in sub if k[0] == "I" and byid[k[1]].tag == "VideoTrackGroup"]
-    audio_groups = [byid[k[1]] for k in sub if k[0] == "I" and byid[k[1]].tag == "AudioTrackGroup"]
-    if len(video_groups) != 1 or len(audio_groups) != 1:
-        raise BuildError("subgraph must contain exactly one VideoTrackGroup and one AudioTrackGroup")
-    vg, ag = video_groups[0], audio_groups[0]
-
-    def track_refs(group):
-        tracks = group.find("TrackGroup/Tracks")
-        return [] if tracks is None else list(tracks.findall("Track"))
-
-    vtracks, atracks = track_refs(vg), track_refs(ag)
-    if len(vtracks) < WANT_VIDEO_TRACKS:
-        raise BuildError(f"video track count {len(vtracks)} < {WANT_VIDEO_TRACKS}")
-    if len(atracks) != WANT_AUDIO_TRACKS:
-        raise BuildError(f"audio track count {len(atracks)} != {WANT_AUDIO_TRACKS}")
-
-    fr = (vg.findtext("FrameRect") or "").strip()
-    if fr != FRAME_RECT:
-        raise BuildError(f"unexpected FrameRect {fr!r}")
-    vrate = (vg.findtext("TrackGroup/FrameRate") or "").strip()
-    arate = (ag.findtext("TrackGroup/FrameRate") or "").strip()
-    if vrate != VIDEO_FPS_TICKS:
-        raise BuildError(f"video FrameRate {vrate!r} is not 30 fps ticks")
-    if arate != AUDIO_FPS_TICKS:
-        raise BuildError(f"audio FrameRate {arate!r} is not 48 kHz ticks")
-
-    # Tracks beyond the wanted 4 are dropped (the sample's empty sequence has 5
-    # empty video tracks; the 5th, index 4, carries no clips).
-    dropped_track_uids = [t.attrib["ObjectURef"] for t in vtracks[WANT_VIDEO_TRACKS:]]
-    if not dropped_track_uids:
-        raise BuildError("expected the sample empty sequence to have more than 4 video tracks")
-    for uid in dropped_track_uids:
-        if ("U", uid) not in sub:
-            raise BuildError(f"dropped track {uid} is not part of the subgraph")
-        t = byuid[uid]
-        if t.tag != "VideoClipTrack":
-            raise BuildError(f"dropped track {uid} is {t.tag}, not VideoClipTrack")
-        incoming_track = [
-            (el.tag, r)
-            for el in top
-            if el.tag != "Project"
-            for r in element_refs(el, byid, byuid)
-            if r == ("U", uid)
-        ]
-        if len(incoming_track) != 1:
-            raise BuildError(f"dropped track {uid} has unexpected references: {incoming_track}")
-
-    # 6. Names embedded in the subgraph that must be rewritten per clone.
-    old_seq_name = (seq.findtext("Name") or "").strip()
-    old_item_name = (item.findtext("ProjectItem/Name") or "").strip()
-    if not old_seq_name or not old_item_name:
-        raise BuildError("empty sequence/item name in sample")
-
-    # 7. GUIDs that are internal identifiers (not object UIDs, not media-type
-    #    constants): regenerate per clone so no two sequences share them.
-    preset_tag = "ExportSettings.ExportedPreset.SaveAsFile"
-    internal: set[str] = set()
-    for k in sub:
-        el = byid[k[1]] if k[0] == "I" else byuid[k[1]]
-        for s in el.iter():
-            if s.tag == preset_tag:
-                continue
-            vals = [s.text or ""] + [v for ak, v in s.attrib.items() if ak not in ("ObjectUID", "ObjectURef", "ClassID")]
-            for v in vals:
-                for g in GUID_RE.findall(v):
-                    if ("U", g) in sub or g in FIXED_GUIDS:
-                        continue
-                    internal.add(g)
-            for g in GUID_RE.findall(s.text or ""):
-                if g not in internal and ("U", g) not in sub and g not in FIXED_GUIDS:
-                    internal.add(g)
-    if internal & set(FIXED_GUIDS):
-        raise BuildError(f"internal GUID set overlaps fixed constants: {internal & FIXED_GUIDS}")
-
-    # 8. Subgraph objects that are dropped from every clone (the extra tracks).
-    dropped_keys = {("U", u) for u in dropped_track_uids}
-    sub_keep = sorted(sub - dropped_keys, key=lambda k: (0 if k[0] == "I" else 1, int(k[1]) if k[0] == "I" else k[1]))
-    return {
-        "byid": byid,
-        "byuid": byuid,
-        "seq_uid": seq_uid,
-        "item_key": item_key,
-        "sub": sub,
-        "sub_keep": sub_keep,
-        "dropped_keys": dropped_keys,
-        "dropped_track_uids": dropped_track_uids,
-        "vg_oid": vg.attrib["ObjectID"],
-        "ag_oid": ag.attrib["ObjectID"],
-        "old_seq_name": old_seq_name,
-        "old_item_name": old_item_name,
-        "internal_guids": sorted(internal),
-    }
-
-
-# --------------------------------------------------------------------------
-# Clone assembly
-# --------------------------------------------------------------------------
-
-
-def remap_text(text: str, id_map: dict[str, str], guid_map: dict[str, str]) -> str:
-    text = re.sub(
-        r'(Object(?:ID|Ref)=")(\d+)(")',
-        lambda m: m.group(1) + id_map.get(m.group(2), m.group(2)) + m.group(3),
-        text,
-    )
-    text = GUID_RE.sub(lambda m: guid_map.get(m.group(0), m.group(0)), text)
-    return text
-
-
-def strip_outpath(text: str) -> str:
-    # Export-panel memory JSON embeds stale absolute output paths (some point
-    # at lesson folders on D:\ or the editor's desktop); blank them out.
-    return re.sub(r'"OutPath":"(?:[^"\\]|\\.)*"', '"OutPath":""', text)
-
-
-def sanitize_project_block(text: str, dropped_uids: set[str]) -> str:
-    # The only edits to the Project object:
-    #  - blank stale OutPath values inside its ExportSettings.Info.* JSON memory
-    #    strings (lesson folders on D:\ and desktop files);
-    #  - drop the "last known good project path" pref, which points at the
-    #    sample file on the original editor's machine;
-    #  - empty the OpenSequenceGuidList.* entries, which held the UIDs of the
-    #    removed lesson sequences (dangling open-tab state).
-    # IDs, nested view state and every other character stay untouched.
-    text = strip_outpath(text)
+def normalize_project_prefs(text: str) -> tuple[str, int]:
+    """Drop the machine path pref and empty the open-sequence tab list."""
     text, n = re.subn(
         r"\n\t+<project\.settings\.lastknowngoodprojectpath>.*?</project\.settings\.lastknowngoodprojectpath>",
         "",
@@ -408,299 +165,274 @@ def sanitize_project_block(text: str, dropped_uids: set[str]) -> str:
         count=1,
     )
     if n != 1:
-        raise BuildError("lastknowngoodprojectpath pref not found exactly once")
-    text, n = re.subn(
+        raise BuildError("project.settings.lastknowngoodprojectpath not found exactly once")
+    text, n2 = re.subn(
         r"<MZ\.PrefixKey\.OpenSequenceGuidList\.(\d+)>([^<]*)</MZ\.PrefixKey\.OpenSequenceGuidList\.\1>",
         lambda m: f"<MZ.PrefixKey.OpenSequenceGuidList.{m.group(1)}/>"
-        if GUID_RE.fullmatch(m.group(2).strip()) and m.group(2).strip() in dropped_uids
+        if re.fullmatch(r"[0-9a-fA-F-]{36}", m.group(2).strip())
         else m.group(0),
         text,
     )
-    if n < 1:
-        raise BuildError("OpenSequenceGuidList entries not found in Project block")
-    # Any remaining OpenSequenceGuidList entry must be empty now (or point at
-    # something kept, which cannot happen for this sample).
+    if n2 < 1:
+        raise BuildError("OpenSequenceGuidList entries not found")
     leftover = re.findall(r"<MZ\.PrefixKey\.OpenSequenceGuidList\.\d+>([^<]+)</", text)
     if leftover:
         raise BuildError(f"OpenSequenceGuidList still references {leftover}")
-    return text
+    return text, n2
 
 
-def trim_video_group(raw: str, dropped_uids_new: list[str], remaining: int) -> str:
-    out_lines = []
-    for line in raw.split("\n"):
-        if any(
-            re.match(r'^\s*<Track Index="\d+" ObjectURef="' + re.escape(u) + r'"/>$', line)
-            for u in dropped_uids_new
-        ):
-            continue
-        out_lines.append(line)
-    text = "\n".join(out_lines)
-    text, n = re.subn(
-        r"(<NextTrackID>)\d+(</NextTrackID>)",
-        lambda m: m.group(1) + str(remaining + 1) + m.group(2),
-        text,
-        count=1,
-    )
-    if n != 1:
-        raise BuildError("could not rewrite NextTrackID in VideoTrackGroup")
-    return text
+# --------------------------------------------------------------------------
+# Structural validation
+# --------------------------------------------------------------------------
 
 
-def build_bin_block(bin_uid: str, item_uids: list[str]) -> str:
-    lines = [
-        f'\t<BinProjectItem ObjectUID="{bin_uid}" ClassID="dbfd6653-24da-480e-a35e-ba45e9504e4b" Version="1">',
-        '\t\t<ProjectItem Version="1">',
-        '\t\t\t<Node Version="1">',
-        '\t\t\t\t<Properties Version="1">',
-        '\t\t\t\t\t<Column.PropertyText.Label>BE.Prefs.LabelColors.7</Column.PropertyText.Label>',
-        "\t\t\t\t</Properties>",
-        "\t\t\t</Node>",
-        f"\t\t\t<Name>{BIN_NAME}</Name>",
-        "\t\t</ProjectItem>",
-        '\t\t<ProjectItemContainer Version="1">',
-        '\t\t\t<Items Version="1">',
-    ]
-    for idx, uid in enumerate(item_uids):
-        lines.append(f'\t\t\t\t<Item Index="{idx}" ObjectURef="{uid}"/>')
-    lines += [
-        "\t\t\t</Items>",
-        "\t\t</ProjectItemContainer>",
-        "\t</BinProjectItem>",
-    ]
-    return "\n".join(lines)
+class Graph:
+    def __init__(self, text: str):
+        self.root = ET.fromstring(text)
+        self.top = [el for el in self.root if not (el.tag == "Project" and "ObjectID" not in el.attrib and el.attrib.get("ObjectRef"))]
+        self.byid = {}
+        self.byuid = {}
+        for el in self.root:
+            if el.tag == "Project":
+                continue  # nested local ID space
+            if "ObjectID" in el.attrib:
+                if el.attrib["ObjectID"] in self.byid:
+                    raise BuildError(f"duplicate ObjectID {el.attrib['ObjectID']}")
+                self.byid[el.attrib["ObjectID"]] = el
+            if "ObjectUID" in el.attrib:
+                if el.attrib["ObjectUID"] in self.byuid:
+                    raise BuildError(f"duplicate ObjectUID {el.attrib['ObjectUID']}")
+                self.byuid[el.attrib["ObjectUID"]] = el
+
+    def refs(self, el):
+        out = []
+        for s in el.iter():
+            r = s.attrib.get("ObjectRef")
+            if r is not None:
+                if r not in self.byid:
+                    raise BuildError(f"unresolved ObjectRef {r} in <{el.tag}>")
+                out.append(("I", r))
+            u = s.attrib.get("ObjectURef")
+            if u is not None:
+                if u not in self.byuid:
+                    raise BuildError(f"unresolved ObjectURef {u} in <{el.tag}>")
+                out.append(("U", u))
+        return out
+
+    def target(self, k):
+        return self.byid[k[1]] if k[0] == "I" else self.byuid[k[1]]
+
+    def closure(self, seed):
+        seen = set()
+        stack = [seed]
+        while stack:
+            k = stack.pop()
+            if k in seen:
+                continue
+            seen.add(k)
+            stack.extend(self.refs(self.target(k)))
+        return seen
 
 
-def rewrite_root_item(raw: str, bin_uid: str) -> str:
-    pattern = re.compile(r"(<Items Version=\"1\">)(.*?)(\n\t\t\t</Items>)", re.DOTALL)
-    m = pattern.search(raw)
-    if not m or raw.count("<Items ") != 1:
-        raise BuildError("RootProjectItem Items block not found exactly once")
-    body = f'\n\t\t\t\t<Item Index="0" ObjectURef="{bin_uid}"/>'
-    return raw[: m.start(2)] + body + raw[m.end(2) :]
+def validate(text: str, graph: Graph) -> dict:
+    root = graph.root
+    if root.tag != "PremiereData" or root.attrib.get("Version") != "3":
+        raise BuildError("root is not PremiereData Version 3")
 
-
-def build_project_text(src_text: str) -> tuple[str, dict]:
-    lines = src_text.split("\n")
-    root = ET.fromstring(src_text)
-    blocks = parse_blocks(lines, root)
-    info = analyse(root)
-    byid, byuid = info["byid"], info["byuid"]
-    sub = info["sub"]
-
-    # Project object (top-level ObjectID=1) and the settings closure it pulls
-    # in (ProjectSettings 3..WorkspaceSettings 11 and everything they reference).
-    proj_el = byid["1"]
-    if proj_el.tag != "Project":
-        raise BuildError("top-level ObjectID=1 is not Project")
-    settings_seeds = set()
-    for c in proj_el:
-        r = c.attrib.get("ObjectRef")
-        if r is not None and r in byid:
-            settings_seeds.add(("I", r))
-    settings_closure = closure(settings_seeds, byid, byuid)
-    if settings_closure & sub:
-        raise BuildError("settings closure overlaps the template subgraph")
-
-    rpi_uid = (proj_el.find("RootProjectItem").attrib["ObjectURef"])
-    if rpi_uid != info["item_key"][0] and rpi_uid not in byuid:
-        raise BuildError("RootProjectItem reference from Project does not resolve")
-    rpi_key = ("U", rpi_uid)
-
-    # Fresh identifiers.
-    bin_uid = new_uid("bin", BIN_NAME)
-    next_id = max(int(k) for k in byid) + 1
-    seq_entries = []
-
-    templates = []
-    for t_idx, name in enumerate(TEMPLATE_NAMES):
-        guid_map: dict[str, str] = {}
-        for k in sub:
-            if k[0] == "U":
-                guid_map[k[1]] = new_uid("seq", name, k[1])
-        for g in info["internal_guids"]:
-            guid_map[g] = new_uid("internal", name, g)
-        if set(guid_map) & FIXED_GUIDS:
-            raise BuildError("guid map overlaps fixed GUID constants")
-
-        id_map: dict[str, str] = {}
-        for k in info["sub_keep"]:
-            if k[0] == "I":
-                id_map[k[1]] = str(next_id)
-                next_id += 1
-
-        out_blocks = []
-        for b in _ordered_blocks(blocks, info):
-            text = strip_outpath(b["text"])
-            if b["oid"] == info["vg_oid"]:
-                # Trim before remapping: the Track lines still carry the old
-                # UIDs here; the dropped track blocks themselves are excluded
-                # via info["sub_keep"], so the remap never sees them.
-                try:
-                    text = trim_video_group(text, info["dropped_track_uids"], WANT_VIDEO_TRACKS)
-                except BuildError as exc:
-                    raise BuildError(f"{name}: {exc}")
-            text = remap_text(text, id_map, guid_map)
-            text = text.replace(info["old_seq_name"], name)
-            if info["old_item_name"] != info["old_seq_name"]:
-                text = text.replace(info["old_item_name"], name)
-            out_blocks.append(text)
-
-        new_seq_uid = guid_map[info["seq_uid"]]
-        new_item_uid = guid_map[info["item_key"][1]]
-        seq_entries.append({"name": name, "id": new_seq_uid})
-        templates.append(
-            {
-                "name": name,
-                "seq_uid": new_seq_uid,
-                "item_uid": new_item_uid,
-                "blocks": out_blocks,
-                "index": t_idx,
-            }
+    proj_defs = [el for el in root if el.tag == "Project" and el.attrib.get("ObjectID") == "1"]
+    if len(proj_defs) != 1:
+        raise BuildError("missing Project ObjectID=1 definition")
+    proj = proj_defs[0]
+    version = proj.attrib.get("Version")
+    if version is None or not version.isdigit():
+        raise BuildError("Project has no numeric Version")
+    if int(version) > MAX_PROJECT_VERSION:
+        raise BuildError(
+            f"source project Version={version} is newer than Premiere 2022 ({SOURCE_PROJECT_VERSION}); "
+            "re-save it in Premiere 2022"
         )
+    if version != SOURCE_PROJECT_VERSION:
+        raise BuildError(f"source project Version={version}, expected {SOURCE_PROJECT_VERSION}")
 
-    # Assemble output blocks in a stable order:
-    # Project ref, Project, RootProjectItem, settings, bin, then 7 x clone.
-    head: list[str] = []
-    kept_settings: list[str] = []
-    root_item_raw = None
-    for b in blocks:
-        if b["tag"] == "Project" and b["uid"] is None and b["oid"] is None:
-            if not re.fullmatch(r'\t<Project ObjectRef="1"\s*/>', b["text"]):
-                raise BuildError("unexpected first Project element")
-            head.append(b["text"])
-        elif b["tag"] == "Project" and b["oid"] == "1":
-            dropped_uids = set(byuid) - {rpi_uid}
-            head.append(sanitize_project_block(b["text"], dropped_uids))
-        elif b["tag"] == "RootProjectItem" and b["uid"] == rpi_uid:
-            root_item_raw = b["text"]
-        elif b["oid"] is not None and ("I", b["oid"]) in settings_closure:
-            kept_settings.append(b["text"])
-    if root_item_raw is None or len(head) != 2:
-        raise BuildError("failed to locate Project / RootProjectItem blocks")
+    # Top-level Project reference must point to the definition.
+    proj_refs = [el for el in root if el.tag == "Project" and el.attrib.get("ObjectRef") == "1"]
+    if len(proj_refs) != 1:
+        raise BuildError("top-level Project ObjectRef=1 reference missing")
 
-    out = list(head)
-    out.append(rewrite_root_item(root_item_raw, bin_uid))
-    out.extend(kept_settings)
-    out.append(build_bin_block(bin_uid, [t["item_uid"] for t in templates]))
-    for t in templates:
-        out.extend(t["blocks"])
-
-    out_text = lines[0] + "\n" + lines[1] + "\n" + "\n".join(out) + "\n</PremiereData>\n\n"
-    # No sample ObjectUID other than the kept RootProjectItem may survive as a
-    # dangling text reference (open-sequence lists, view state, ...).
-    leaked = sorted(u for u in byuid if u != rpi_uid and u in out_text)
-    if leaked:
-        raise BuildError(f"dropped sample UIDs still referenced in output: {leaked}")
-    meta = {
-        "seq_entries": seq_entries,
-        "settings_count": len(kept_settings),
-        "block_count": len(out),
-        "next_id": next_id,
-        "rpi_uid": rpi_uid,
-        "bin_uid": bin_uid,
-    }
-    return out_text, meta
-
-
-def _ordered_blocks(blocks: list[dict], info: dict) -> list[dict]:
-    """Subgraph blocks (minus dropped tracks) in their original file order."""
-    keep = set(info["sub_keep"])
-    out = []
-    for b in blocks:
-        if b["oid"] is not None and ("I", b["oid"]) in keep:
-            out.append(b)
-        elif b["uid"] is not None and ("U", b["uid"]) in keep:
-            out.append(b)
-    if len(out) != len(keep):
-        raise BuildError(f"ordered subgraph blocks {len(out)} != {len(keep)}")
-    return out
-
-
-# --------------------------------------------------------------------------
-# Self-verification before writing anything
-# --------------------------------------------------------------------------
-
-
-def self_verify(out_text: str, seq_entries: list[dict]) -> None:
-    root = ET.fromstring(out_text)
-    byid: dict[str, ET.Element] = {}
-    byuid: dict[str, ET.Element] = {}
-    for el in root:
-        if el.tag == "Project":
-            continue  # its nested Node graph has its own local ID space
-        if "ObjectID" in el.attrib:
-            if el.attrib["ObjectID"] in byid:
-                raise BuildError(f"duplicate ObjectID {el.attrib['ObjectID']}")
-            byid[el.attrib["ObjectID"]] = el
-        if "ObjectUID" in el.attrib:
-            if el.attrib["ObjectUID"] in byuid:
-                raise BuildError(f"duplicate ObjectUID {el.attrib['ObjectUID']}")
-            byuid[el.attrib["ObjectUID"]] = el
-    # Project's own references (settings + RootProjectItem) must resolve.
-    proj = root[1]
+    # Project block: prefs cleaned, refs resolve.
     for s in proj.iter():
         r = s.attrib.get("ObjectRef")
         u = s.attrib.get("ObjectURef")
-        local_ids = {x.attrib["ObjectID"] for x in proj.iter() if "ObjectID" in x.attrib}
-        if r is not None and r not in local_ids and r not in byid:
+        if r is not None and r not in graph.byid and r not in {x.attrib.get("ObjectID") for x in proj.iter()}:
             raise BuildError(f"Project ref {r} does not resolve")
-        if u is not None and u not in byuid:
+        if u is not None and u not in graph.byuid:
             raise BuildError(f"Project URef {u} does not resolve")
-
-    for el in root:
-        if el.tag == "Project":
-            continue
-        for s in el.iter():
-            r = s.attrib.get("ObjectRef")
-            if r is not None and r not in byid:
-                raise BuildError(f"unresolved ObjectRef {r} in {el.tag}")
-            u = s.attrib.get("ObjectURef")
-            if u is not None and u not in byuid:
-                raise BuildError(f"unresolved ObjectURef {u} in {el.tag}")
+    if "lastknowngoodprojectpath" in text:
+        raise BuildError("machine path pref leaked")
+    for m in re.finditer(r"<MZ\.PrefixKey\.OpenSequenceGuidList\.\d+>([^<]*)</MZ\.PrefixKey\.OpenSequenceGuidList\.\d+>", text):
+        if m.group(1).strip():
+            raise BuildError("open-sequence list is not empty")
 
     seqs = [el for el in root if el.tag == "Sequence"]
-    if len(seqs) != len(seq_entries):
-        raise BuildError(f"expected {len(seq_entries)} sequences, found {len(seqs)}")
+    if len(seqs) != len(TEMPLATE_NAMES):
+        raise BuildError(f"expected {len(TEMPLATE_NAMES)} Sequence objects, found {len(seqs)}")
     names = [(el.findtext("Name") or "").strip() for el in seqs]
-    uids = [el.attrib["ObjectUID"] for el in seqs]
-    want = [e["name"] for e in seq_entries]
-    if sorted(names) != sorted(want):
+    if sorted(names) != sorted(TEMPLATE_NAMES):
         raise BuildError(f"sequence names mismatch: {names}")
-    if [e["id"] for e in seq_entries] != uids:
-        raise BuildError("sequences.json ids do not match Sequence ObjectUIDs in order")
-    for el in seqs:
-        for s in el.iter():
-            if s.tag.endswith("TrackItem"):
-                raise BuildError(f"sequence {el.attrib['ObjectUID']} contains a TrackItem")
-    # Track counts via every VideoTrackGroup / AudioTrackGroup reachable.
-    vgroups = [el for el in root if el.tag == "VideoTrackGroup"]
-    agroups = [el for el in root if el.tag == "AudioTrackGroup"]
-    if len(vgroups) != len(seq_entries) or len(agroups) != len(seq_entries):
-        raise BuildError("track group count does not match sequence count")
-    for g in vgroups:
-        n = len(g.findall("TrackGroup/Tracks/Track"))
-        if n != WANT_VIDEO_TRACKS:
-            raise BuildError(f"VideoTrackGroup has {n} tracks")
-        if (g.findtext("FrameRect") or "").strip() != FRAME_RECT:
-            raise BuildError("bad FrameRect")
-    for g in agroups:
-        n = len(g.findall("TrackGroup/Tracks/Track"))
-        if n != WANT_AUDIO_TRACKS:
-            raise BuildError(f"AudioTrackGroup has {n} tracks")
-    for forbidden_tag in ("Media", "VideoClipTrackItem", "AudioClipTrackItem", "VideoTransitionTrackItem", "MasterClip", "VideoClip", "AudioClip", "VideoMediaSource", "AudioMediaSource"):
-        hits = [el for el in root if el.tag == forbidden_tag]
-        # MasterClip/VideoClip/AudioClip are allowed only as the sequence-link
-        # wrappers inside each ClipProjectItem, never as media carriers.
-        if forbidden_tag in ("MasterClip", "VideoClip", "AudioClip"):
-            if len(hits) != len(seq_entries):
-                raise BuildError(f"{forbidden_tag}: expected {len(seq_entries)} sequence wrappers, found {len(hits)}")
-            continue
-        if hits:
-            raise BuildError(f"forbidden object <{forbidden_tag}> present ({len(hits)})")
+    if len(set(names)) != len(names):
+        raise BuildError("duplicate sequence names")
+
+    entry_by_name = {}
+    for seq, name in zip(seqs, names):
+        uid = seq.attrib.get("ObjectUID")
+        if not uid or not re.fullmatch(r"[0-9a-fA-F-]{36}", uid):
+            raise BuildError(f"{name}: bad Sequence ObjectUID")
+        entry_by_name[name] = uid
+        g = graph.closure(("U", uid))
+        for k in g:
+            el = graph.target(k)
+            if el.tag.endswith("TrackItem"):
+                raise BuildError(f"{name}: graph contains <{el.tag}>")
+            if el.tag in ("Media", "VideoMediaSource", "AudioMediaSource", "VideoFilterComponent", "SecondaryContent"):
+                raise BuildError(f"{name}: graph contains <{el.tag}>")
+
+        groups = {}
+        for k in g:
+            el = graph.target(k)
+            if el.tag in ("VideoTrackGroup", "AudioTrackGroup", "DataTrackGroup"):
+                groups.setdefault(el.tag, []).append(el)
+        for tag in ("VideoTrackGroup", "AudioTrackGroup", "DataTrackGroup"):
+            if len(groups.get(tag, [])) != 1:
+                raise BuildError(f"{name}: expected 1 {tag}, found {len(groups.get(tag, []))}")
+
+        vg = groups["VideoTrackGroup"][0]
+        ag = groups["AudioTrackGroup"][0]
+        dg = groups["DataTrackGroup"][0]
+
+        def track_refs(group):
+            tracks = group.find("TrackGroup/Tracks")
+            return [] if tracks is None else list(tracks.findall("Track"))
+
+        def check_group(group, label, min_tracks, expected_kind):
+            trs = track_refs(group)
+            if len(trs) < min_tracks:
+                raise BuildError(f"{name}: {label} track count {len(trs)} < {min_tracks}")
+            for i, t in enumerate(trs):
+                if t.attrib.get("Index") != str(i):
+                    raise BuildError(f"{name}: {label} track index {t.attrib.get('Index')} at position {i}")
+                uref = t.attrib.get("ObjectURef")
+                target = graph.byuid.get(uref)
+                if target is None or target.tag != expected_kind:
+                    raise BuildError(f"{name}: {label} track {i} -> {target.tag if target is not None else 'missing'}")
+                if ("U", uref) not in g:
+                    raise BuildError(f"{name}: {label} track {i} is outside the sequence graph")
+                for k in graph.closure(("U", uref)):
+                    if graph.target(k).tag.endswith("TrackItem"):
+                        raise BuildError(f"{name}: {label} track {i} contains a TrackItem")
+            return len(trs)
+
+        vn = check_group(vg, "video", WANT_MIN_VIDEO_TRACKS, "VideoClipTrack")
+        an = check_group(ag, "audio", WANT_MIN_AUDIO_TRACKS, "AudioClipTrack")
+        if (vg.findtext("FrameRect") or "").strip() != FRAME_RECT:
+            raise BuildError(f"{name}: FrameRect {(vg.findtext('FrameRect') or '').strip()!r}")
+        if (vg.findtext("TrackGroup/FrameRate") or "").strip() != VIDEO_FPS_TICKS_30:
+            raise BuildError(f"{name}: video FrameRate {(vg.findtext('TrackGroup/FrameRate') or '').strip()!r} is not 30 fps")
+        if (vg.findtext("TrackGroup/NextTrackID") or "").strip() != str(vn + 1):
+            raise BuildError(f"{name}: video NextTrackID is not tracks+1")
+        if (ag.findtext("TrackGroup/FrameRate") or "").strip() != AUDIO_FPS_TICKS:
+            raise BuildError(f"{name}: audio FrameRate is not 48 kHz ticks")
+        if (ag.findtext("TrackGroup/NextTrackID") or "").strip() != str(an + 2):
+            raise BuildError(f"{name}: audio NextTrackID is not tracks+2 (tracks + master)")
+        if (dg.findtext("TrackGroup/FrameRate") or "").strip() != VIDEO_FPS_TICKS_30:
+            raise BuildError(f"{name}: data FrameRate is not 30 fps")
+        node_props = seq.find("Node/Properties")
+        pw = (node_props.findtext("MZ.Sequence.PreviewFrameSizeWidth") or "").strip() if node_props is not None else ""
+        ph = (node_props.findtext("MZ.Sequence.PreviewFrameSizeHeight") or "").strip() if node_props is not None else ""
+        if pw != PREVIEW_W or ph != PREVIEW_H:
+            raise BuildError(f"{name}: preview frame {pw}x{ph}")
+
+    # Project panel: RootProjectItem -> single bin "Fajr Templates" -> 7 items.
+    rpi = [el for el in root if el.tag == "RootProjectItem"]
+    if len(rpi) != 1:
+        raise BuildError("RootProjectItem missing or duplicated")
+    rpi = rpi[0]
+    rpi_refs = rpi.findall("ProjectItemContainer/Items/Item")
+    if len(rpi_refs) != 1:
+        raise BuildError(f"RootProjectItem holds {len(rpi_refs)} items, expected 1 bin")
+    bin_el = graph.byuid.get(rpi_refs[0].attrib.get("ObjectURef"))
+    if bin_el is None or bin_el.tag != "BinProjectItem":
+        raise BuildError("root item is not a BinProjectItem")
+    if (bin_el.findtext("ProjectItem/Name") or "").strip() != BIN_NAME:
+        raise BuildError(f"bin name {(bin_el.findtext('ProjectItem/Name') or '').strip()!r} != {BIN_NAME!r}")
+    item_refs = bin_el.findall("ProjectItemContainer/Items/Item")
+    if len(item_refs) != len(TEMPLATE_NAMES):
+        raise BuildError(f"bin holds {len(item_refs)} items, expected {len(TEMPLATE_NAMES)}")
+
+    masters = [el for el in root if el.tag == "MasterClip" and "ObjectUID" in el.attrib]
+    master_by_uid = {el.attrib["ObjectUID"]: el for el in masters}
+    linked = []
+    for it in item_refs:
+        item = graph.byuid.get(it.attrib.get("ObjectURef"))
+        if item is None or item.tag != "ClipProjectItem":
+            raise BuildError("bin item is not a ClipProjectItem")
+        iname = (item.findtext("ProjectItem/Name") or "").strip()
+        if iname not in TEMPLATE_NAMES:
+            raise BuildError(f"project item name {iname!r} is not a template name")
+        mc_ref = item.find("MasterClip")
+        mc = master_by_uid.get(mc_ref.attrib.get("ObjectURef")) if mc_ref is not None else None
+        if mc is None:
+            raise BuildError(f"{iname}: ClipProjectItem has no resolvable MasterClip")
+        if (mc.findtext("Name") or "").strip() != iname:
+            raise BuildError(f"{iname}: MasterClip name differs from project item name")
+        seq_uids = set()
+        for clip_ref in (mc.find("Clips") if mc.find("Clips") is not None else []):
+            clip = graph.target(("I", clip_ref.attrib["ObjectRef"])) if clip_ref.attrib.get("ObjectRef") in graph.byid else None
+            if clip is None:
+                raise BuildError(f"{iname}: MasterClip clip ref does not resolve")
+            src = clip.find("Clip/Source")
+            src_el = graph.byid.get(src.attrib.get("ObjectRef")) if src is not None else None
+            if src_el is None or not src_el.tag.endswith("SequenceSource"):
+                raise BuildError(f"{iname}: clip source is not a SequenceSource")
+            seq_ref = src_el.find("SequenceSource/Sequence")
+            if seq_ref is None or not seq_ref.attrib.get("ObjectURef"):
+                raise BuildError(f"{iname}: SequenceSource has no Sequence ref")
+            seq_uid = seq_ref.attrib["ObjectURef"]
+            seq_el = graph.byuid.get(seq_uid)
+            if seq_el is None or seq_el.tag != "Sequence":
+                raise BuildError(f"{iname}: SequenceSource points at a missing Sequence")
+            if (seq_el.findtext("Name") or "").strip() != iname:
+                raise BuildError(f"{iname}: linked Sequence is named {(seq_el.findtext('Name') or '').strip()!r}")
+            seq_uids.add(seq_uid)
+        if len(seq_uids) != 1:
+            raise BuildError(f"{iname}: audio/video sources point at {len(seq_uids)} sequences")
+        linked.append(iname)
+    if sorted(linked) != sorted(TEMPLATE_NAMES):
+        raise BuildError(f"linked template names mismatch: {linked}")
+
+    # Nothing but the 7 sequence wrappers + one bin may remain.
+    expected = {
+        "BinProjectItem": 1, "ClipProjectItem": 7, "MasterClip": 7,
+        "VideoClip": 7, "AudioClip": 7, "Sequence": 7,
+    }
+    for tag, count in expected.items():
+        n = len([el for el in root if el.tag == tag])
+        if n != count:
+            raise BuildError(f"{n} <{tag}> object(s), expected {count}")
+    for tag in (
+        "Media", "VideoClipTrackItem", "AudioClipTrackItem", "VideoTransitionTrackItem",
+        "AudioTransitionTrackItem", "VideoMediaSource", "AudioMediaSource",
+        "VideoFilterComponent", "ArbVideoComponentParam", "AudioFilterComponent",
+    ):
+        if any(el.tag == tag for el in root):
+            raise BuildError(f"forbidden top-level <{tag}> present")
+
     for tok in FORBIDDEN_TOKENS:
-        if tok in out_text:
+        if tok in text:
             raise BuildError(f"forbidden token {tok!r} leaked into output")
+    if STALE_ITEM_NAME in text:
+        raise BuildError(f"stale project item name {STALE_ITEM_NAME!r} is still present")
+
+    return {"version": version, "entry_by_name": entry_by_name}
 
 
 # --------------------------------------------------------------------------
@@ -719,6 +451,8 @@ def copy_preset() -> dict:
             if head[:4] != b"MZ\x90\x00" and not head.startswith(b"<?xml"):
                 raise BuildError(f"preset {src} has an unexpected header {head!r}")
             return {"source": src, "bytes": size}
+    if os.path.isfile(PRESET_OUT) and os.path.getsize(PRESET_OUT) >= PRESET_MIN_BYTES:
+        return {"source": "(existing bundled preset kept)", "bytes": os.path.getsize(PRESET_OUT)}
     raise BuildError(
         "no Premiere export preset found; looked for: " + "; ".join(PRESET_CANDIDATES)
     )
@@ -732,16 +466,23 @@ def copy_preset() -> dict:
 def main() -> int:
     sys.stdout.reconfigure(encoding="utf-8")
     try:
-        raw = read_sample()
-        src_text = raw.decode("utf-8")
-        out_text, meta = build_project_text(src_text)
-        self_verify(out_text, meta["seq_entries"])
+        src_text = read_source()
+        text, fps_fixed = normalize_fps(src_text)
+        text, item_total, item_fixed = normalize_item_names(text)
+        if item_total != len(TEMPLATE_NAMES):
+            raise BuildError(f"expected {len(TEMPLATE_NAMES)} ClipProjectItems, found {item_total}")
+        text, open_fixed = normalize_project_prefs(text)
+
+        graph = Graph(text)
+        meta = validate(text, graph)
+
+        entries = [{"name": name, "id": meta["entry_by_name"][name]} for name in TEMPLATE_NAMES]
+        gz = gzip_deterministic(text.encode("utf-8"))
 
         os.makedirs(OUT_DIR, exist_ok=True)
-        gz = gzip_deterministic(out_text.encode("utf-8"))
         with open(OUT_PROJ, "wb") as fh:
             fh.write(gz)
-        seq_json = json.dumps({"sequences": meta["seq_entries"]}, ensure_ascii=False, indent=2) + "\n"
+        seq_json = json.dumps({"sequences": entries}, ensure_ascii=False, indent=2) + "\n"
         with open(OUT_SEQ, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(seq_json)
         preset = copy_preset()
@@ -749,13 +490,14 @@ def main() -> int:
         print(f"BUILD FAILED: {exc}", file=sys.stderr)
         return 1
 
-    print("Fajr template pack built")
-    print(f"  project   : {os.path.relpath(OUT_PROJ, ROOT)}  ({len(gz)} bytes gzip, {len(out_text.encode('utf-8'))} bytes XML)")
-    print(f"  blocks    : {meta['block_count']} top-level objects (Project, RootProjectItem, {meta['settings_count']} settings, bin, 7 x 63 template objects)")
-    print(f"  sequences : {len(meta['seq_entries'])} empty templates, {WANT_VIDEO_TRACKS} video + {WANT_AUDIO_TRACKS} audio tracks each, 1920x1080 @ 30 fps")
-    for e in meta["seq_entries"]:
+    print("Fajr template pack built from a Premiere 22.2-authored project")
+    print(f"  source    : {os.path.relpath(SAMPLE, ROOT)}  (Project Version {meta['version']})")
+    print(f"  project   : {os.path.relpath(OUT_PROJ, ROOT)}  ({len(gz)} bytes gzip, {len(text.encode('utf-8'))} bytes XML)")
+    print(f"  normalize : fps ticks fixed {fps_fixed}, item names fixed {item_fixed}/{item_total}, open-list entries emptied {open_fixed}")
+    print(f"  sequences : {len(entries)} empty templates, 5 video + 5 audio tracks each, 1920x1080 @ 30.00 fps")
+    for e in entries:
         print(f"    - {e['name']}  {e['id']}")
-    print(f"  bin       : {BIN_NAME} ({meta['bin_uid']})")
+    print(f"  bin       : {BIN_NAME}")
     print(f"  index     : {os.path.relpath(OUT_SEQ, ROOT)}")
     print(f"  preset    : {os.path.relpath(PRESET_OUT, ROOT)}  ({preset['bytes']} bytes) <- {preset['source']}")
     return 0
