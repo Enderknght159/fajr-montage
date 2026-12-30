@@ -191,12 +191,12 @@ function makeTempLibrary() {
     baseThumb: null,
     intro: 'library/media/intro/intro.mp4',
     outro: 'library/media/outro/outro.mp4',
-    introFrames: 317, outroFrames: 256, frontCardFrames: 150, endCardFrames: 90
+    introFrames: 317, outroFrames: 256, frontCardFrames: 510, frontGapFrames: 45, endGapFrames: 45, endCardFrames: 180
   });
   const lib = {
     name: 'fajr-montage-library-test',
     version: '9.9.9-test',
-    defaults: { fps: 30, width: 1920, height: 1080, introFrames: 317, outroFrames: 256, frontCardFrames: 150, endCardFrames: 90 },
+    defaults: { fps: 30, width: 1920, height: 1080, introFrames: 317, outroFrames: 256, frontCardFrames: 510, frontGapFrames: 45, endGapFrames: 45, endCardFrames: 180 },
     exportPreset: { path: 'library/presets/default.epr', status: 'test' },
     subjects: [
       mk('tafsir', 'تفسير', 'التفسير'), mk('hadith', 'حديث', 'الحديث'), mk('fikh', 'فقه', 'الفقه'),
@@ -776,7 +776,7 @@ test('controller: prepare → arrange → export full flow with fake host/genera
     logoPath: path.join(lib.dir, 'assets', 'logos', 'tafsir.png'),
     baseThumbPath: ''
   });
-  assert.deepEqual(p.timing, { introFrames: 317, frontCardFrames: 150, endCardFrames: 90, outroFrames: 256, introSourceInFrames: 0, outroSourceInFrames: 0, fps: 30 });
+  assert.deepEqual(p.timing, { introFrames: 317, frontCardFrames: 510, frontGapFrames: 45, endGapFrames: 45, endCardFrames: 180, outroFrames: 256, introSourceInFrames: 0, outroSourceInFrames: 0, fps: 30 });
   assert.equal('bins' in p, false); // library defines no bins → omitted
   // project state persisted under sha1(projectPath)
   const stateFile = path.join(appData, 'state', cep.sha1('C:\\Projects\\Fajr\\Fajr.prproj') + '.json');

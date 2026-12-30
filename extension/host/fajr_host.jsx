@@ -1846,37 +1846,38 @@ var FajrHost = (function () {
     }
 
     /*
-     * Adds Cross Dissolve transitions (~1 second, rounded to frames) at exactly six spots:
-     *   intro * cardStart   (head of FM_CARD_START, between the two adjacent clips),
-     *   cardStart * gap     (tail of FM_CARD_START),
-     *   gap * overlay       (head of FM_OVERLAY),
-     *   overlay * gap       (tail of FM_OVERLAY),
-     *   gap * endCard       (head of FM_CARD_END),
-     *   endCard * outro     (tail of FM_CARD_END, between the two adjacent clips).
-     * Nothing is added before the intro or after the outro.
-     * Failures never abort the layout; each one becomes a warning and a
+     * Adds one-sided Cross Dissolve transitions (~1 second, rounded to frames) at exactly six spots,
+     * matching the approved timeline (V4 = intro/outro, V3 = cards + overlay, gaps reveal content):
+     *   intro-out       tail of FM_INTRO        (V4; fades intro out over cardStart beneath)
+     *   cardStart-out   tail of FM_CARD_START   (V3; fades cardStart out to the content)
+     *   overlay-in      head of FM_OVERLAY      (V3; fades overlay in over the content)
+     *   overlay-out     tail of FM_OVERLAY      (V3; fades overlay out to the content)
+     *   cardEnd-in      head of FM_CARD_END     (V3; fades end card in over the content)
+     *   outro-in        head of FM_OUTRO        (V4; fades outro in over cardEnd beneath)
+     * Nothing is added to the head of cardStart, the tail of cardEnd, or the tail of outro, and
+     * nothing on the content. Failures never abort the layout; each one becomes a warning and a
      * { applied:false, error } entry in summary.transitions.
      */
     function addArrangeTransitions(project, seq, placedClips, cfg, layout, warnings) {
         var results = [];
         var specs = [];
-        function want(tag, atEnd, label) {
-            if (layout.frames > 0) { specs.push({ tag: tag, atEnd: atEnd, label: label }); }
+        function want(tag, atEnd, label, trackIndex) {
+            if (layout.frames > 0) { specs.push({ tag: tag, atEnd: atEnd, label: label, trackIndex: trackIndex }); }
         }
-        /* Intro -> first card is added on the HEAD of FM_CARD_START (atEnd=false): this attaches
-           the transition between the two adjacent clips (intro outgoing + card incoming) instead
-           of a tail transition on FM_INTRO that Premiere squeezes before the cut (fade to empty).
-           Nothing is added to FM_INTRO's head/tail or FM_OUTRO's head/tail. */
-        if (layout.intro && layout.cardStart) { want("FM_CARD_START", false, "intro-to-cardStart"); }
-        if (layout.cardStart) { want("FM_CARD_START", true, "cardStart-out"); }
-        if (layout.overlay) { want("FM_OVERLAY", false, "overlay-in"); want("FM_OVERLAY", true, "overlay-out"); }
-        if (layout.cardEnd) { want("FM_CARD_END", false, "cardEnd-in"); if (layout.outro) { want("FM_CARD_END", true, "cardEnd-out"); } }
+        if (layout.intro) { want("FM_INTRO", true, "intro-out", layout.titleTrack); }
+        if (layout.cardStart) { want("FM_CARD_START", true, "cardStart-out", layout.overlayTrack); }
+        if (layout.overlay) {
+            want("FM_OVERLAY", false, "overlay-in", layout.overlayTrack);
+            want("FM_OVERLAY", true, "overlay-out", layout.overlayTrack);
+        }
+        if (layout.cardEnd) { want("FM_CARD_END", false, "cardEnd-in", layout.overlayTrack); }
+        if (layout.outro) { want("FM_OUTRO", false, "outro-in", layout.titleTrack); }
         if (specs.length === 0) { return results; }
 
         function failAll(reason, message, code) {
             warnings.push({ code: code, message: message, details: { reason: reason, requested: specs.length } });
             for (var i = 0; i < specs.length; i++) {
-                results.push({ label: specs[i].label, tag: specs[i].tag, atEnd: specs[i].atEnd, frames: layout.frames, applied: false, error: reason });
+                results.push({ label: specs[i].label, tag: specs[i].tag, trackIndex: specs[i].trackIndex, atEnd: specs[i].atEnd, frames: layout.frames, applied: false, error: reason });
             }
         }
 
@@ -1889,7 +1890,7 @@ var FajrHost = (function () {
 
         for (var si = 0; si < specs.length; si++) {
             var spec = specs[si];
-            var trackIndex = (spec.tag === "FM_OVERLAY") ? layout.overlayTrack : layout.titleTrack;
+            var trackIndex = spec.trackIndex;
             var r = { label: spec.label, tag: spec.tag, trackIndex: trackIndex, atEnd: spec.atEnd, frames: layout.frames, applied: false };
             try {
                 var qTrack = qseq.getVideoTrackAt(trackIndex);
@@ -1923,6 +1924,8 @@ var FajrHost = (function () {
         var timing = (payload.timing && typeof payload.timing === "object") ? payload.timing : {};
         var introFrames = reqNonNegNumber(timing, "introFrames", 0, "INVALID_TIMING");
         var frontCardFrames = reqNonNegNumber(timing, "frontCardFrames", 0, "INVALID_TIMING");
+        var frontGapFrames = reqNonNegNumber(timing, "frontGapFrames", 45, "INVALID_TIMING");
+        var endGapFrames = reqNonNegNumber(timing, "endGapFrames", 45, "INVALID_TIMING");
         var endCardFrames = reqNonNegNumber(timing, "endCardFrames", 0, "INVALID_TIMING");
         var outroFrames = reqNonNegNumber(timing, "outroFrames", 0, "INVALID_TIMING");
         var introSourceInFrames = reqNonNegNumber(timing, "introSourceInFrames", 0, "INVALID_TIMING");
@@ -1947,6 +1950,16 @@ var FajrHost = (function () {
         var tol = frameTicks;
         var cfg = { contentTrack: contentTrack, titleTrack: titleTrack, overlayTrack: overlayTrack };
         var warnings = [];
+
+        var fpsValue = TICKS_PER_SECOND / frameTicks;
+        var transitionFrames = Math.round(fpsValue * 1.0);
+        if (timing.transitionFrames !== undefined && timing.transitionFrames !== null && timing.transitionFrames !== "") {
+            var tfNum = Number(timing.transitionFrames);
+            if (!isFinite(tfNum) || tfNum < 0 || Math.floor(tfNum) !== tfNum) {
+                throw new FajrError("INVALID_TIMING", "payload.timing.transitionFrames must be a non-negative integer.", { field: "transitionFrames", value: String(timing.transitionFrames) });
+            }
+            transitionFrames = tfNum;
+        }
 
         var titleTrackObj = collGet(seq.videoTracks, titleTrack);
         var overlayTrackObj = collGet(seq.videoTracks, overlayTrack);
@@ -1973,6 +1986,31 @@ var FajrHost = (function () {
             throw new FajrError("SCAN_FAILED", "Could not read the start/end of the content clips.", { sequenceName: sequenceName, reason: bounds.reason, clip: bounds.name || null, track: bounds.track || null });
         }
         var oldPrefixTicks = scan.oldPrefixTicks;
+
+        /*
+         * Fixed overhead on the card/overlay track before the overlay can start and after it must end:
+         *   empty leading space + overlay offset = frontCardFrames + frontGapFrames
+         *   tail = endGapFrames + endCard lead (endCardFrames, before the content ends)
+         * The overlay fills whatever lies in between and needs at least 2 transition lengths so its head
+         * and tail Cross Dissolves never overlap. Content shorter than that is refused BEFORE any mutation.
+         */
+        var fixedOverheadFrames = frontCardFrames + frontGapFrames + endGapFrames + endCardFrames;
+        var minOverlayFrames = Math.max(transitionFrames * 2, 1);
+        var minContentFrames = fixedOverheadFrames + minOverlayFrames;
+        var contentSpanTicks0 = bounds.endTicks - bounds.startTicks;
+        var minContentTicks = framesToTicks(minContentFrames, frameTicks);
+        if (contentSpanTicks0 < minContentTicks) {
+            var actualContentFrames = Math.floor(contentSpanTicks0 / frameTicks);
+            throw new FajrError("CONTENT_TOO_SHORT",
+                "The content is too short to arrange: it needs at least " + minContentFrames + " frames (" + (minContentFrames / fpsValue).toFixed(2) + " s) of content, but only " + actualContentFrames + " frames (" + (contentSpanTicks0 / TICKS_PER_SECOND).toFixed(2) + " s) were found. No clips were changed.",
+                {
+                    sequenceName: sequenceName, contentFrames: actualContentFrames, contentSeconds: contentSpanTicks0 / TICKS_PER_SECOND,
+                    minimumContentFrames: minContentFrames, minimumContentSeconds: minContentFrames / fpsValue,
+                    overlayFrames: 0, minimumOverlayFrames: minOverlayFrames, transitionFrames: transitionFrames,
+                    fixedOverheadFrames: fixedOverheadFrames, frontCardFrames: frontCardFrames, frontGapFrames: frontGapFrames,
+                    endGapFrames: endGapFrames, endCardFrames: endCardFrames, fps: fpsValue
+                });
+        }
 
         /* ---- 2. assets ---- */
         var assets = (payload.assets && typeof payload.assets === "object") ? payload.assets : {};
@@ -2007,8 +2045,13 @@ var FajrHost = (function () {
         /* ---- 3. prepare item source in/out points (project panel only; sequence still untouched) ---- */
         var reqIntroTicks = framesToTicks(introFrames, frameTicks);
         var reqFrontCardTicks = framesToTicks(frontCardFrames, frameTicks);
-        var reqEndCardTicks = framesToTicks(endCardFrames, frameTicks);
+        var frontGapTicks = framesToTicks(frontGapFrames, frameTicks);
+        var endGapTicks = framesToTicks(endGapFrames, frameTicks);
+        var reqEndCardLeadTicks = framesToTicks(endCardFrames, frameTicks);
         var reqOutroTicks = framesToTicks(outroFrames, frameTicks);
+        /* The whole outro block is placed on the timeline: [0 .. outroFrames + head-handle]. The head
+           handle (outroSourceInFrames cloned frames) is what the incoming fade-in Cross Dissolve sits on. */
+        var reqOutroBlockTicks = framesToTicks(outroFrames + outroSourceInFrames, frameTicks);
 
         function applySourceRange(item, baseInTicks, requestedTicks, frameTicks, label, tag) {
             if (baseInTicks > 0) {
@@ -2030,13 +2073,12 @@ var FajrHost = (function () {
         }
 
         /*
-         * intro/outro media may carry handle frames for the centered Cross Dissolve transitions:
-         *   intro.mp4 = 317 real frames + tail handle (InPoint 0, OutPoint baseIn+requested)
-         *   outro.mp4 = head handle + 256 real frames (baseIn = handle frames)
-         * baseInTicks is the first usable source frame (timing.introSourceInFrames /
-         * timing.outroSourceInFrames, 0 when the media has no pre-roll).
-         * The source is always trimmed to [baseIn, baseIn + requested]; handles stay outside the
-         * clip's in/out range so Premiere can center a transition on the cut.
+         * Source trimming:
+         *   intro.mp4 = 317 usable frames + unused tail handle -> source [introSourceIn, +introFrames]
+         *   outro.mp4 = 30 cloned head handle + 256 real frames -> source [0, outroFrames + head handle]
+         * The outro head handle is PART of the placed clip (the fade-in Cross Dissolve runs on it over
+         * the end card underneath); nothing is trimmed away from the head.
+         * baseInTicks is the first usable source frame (0 for both library media).
          */
         function prepareClipMedia(tag, requestedTicks, label, warnClamped, warnUnknown, baseInTicks) {
             if (requestedTicks <= 0) { return 0; }
@@ -2070,20 +2112,19 @@ var FajrHost = (function () {
         }
 
         var introBaseInTicks = framesToTicks(introSourceInFrames, frameTicks);
-        var outroBaseInTicks = framesToTicks(outroSourceInFrames, frameTicks);
         var effIntroTicks = prepareClipMedia("FM_INTRO", reqIntroTicks, "intro", "INTRO_CLAMPED", "INTRO_DURATION_UNKNOWN", introBaseInTicks);
-        var effOutroTicks = prepareClipMedia("FM_OUTRO", reqOutroTicks, "outro", "OUTRO_CLAMPED", "OUTRO_DURATION_UNKNOWN", outroBaseInTicks);
+        var effOutroTicks = prepareClipMedia("FM_OUTRO", reqOutroBlockTicks, "outro", "OUTRO_CLAMPED", "OUTRO_DURATION_UNKNOWN", 0);
         var frontCardTicks = reqFrontCardTicks;
-        var endCardTicks = reqEndCardTicks;
+        var endCardLeadTicks = reqEndCardLeadTicks;
+        /* The end card starts endCardFrames BEFORE the content end and stays under the outro until its
+           very end, so its total duration is the lead plus the whole outro block. */
+        var endCardTicks = endCardLeadTicks + effOutroTicks;
 
         function prepareStill(tag, requestedTicks, label, strictly) {
             if (requestedTicks <= 0) { return { ok: true, skipped: true }; }
             var item = items[tag];
-            var nat = naturalDurationTicks(item);
-            if (nat !== null && nat <= requestedTicks) {
-                /* full still is shorter or equal: no out point change needed (source stays cleared) */
-                return { ok: true, mode: "natural", naturalTicks: nat };
-            }
+            /* Stills can be stretched to any length in Premiere: always set and verify the out point
+               (default still length is often 5 s = 150 frames, while the cards need 510 / 466 frames). */
             setItemInPointZero(item, frameTicks);
             var outRes = setItemOutPointVerified(item, requestedTicks, frameTicks);
             if (!outRes.ok) {
@@ -2134,45 +2175,35 @@ var FajrHost = (function () {
         E = b1.endTicks;
         contentSpan = E - S;
 
-        /* Layout (ticks):
+        /* Layout (ticks) - mirrors the user's approved timeline:
            V4: FM_INTRO            [S, S+I]
-               FM_CARD_START       [S+I, S+I+C1]
-               FM_CARD_END         [E-C2, E]        (content ends with the end card)
-               FM_OUTRO            [E, E+O]         (outro runs alone after the content)
-           V3: FM_OVERLAY          [S+I+C1, E-C2]   (between the two thumbnails)
+               FM_OUTRO            [E, E+O+H]      (whole outro media: H head-handle + O real frames)
+           V3: FM_CARD_START       [S, S+C1]       (sits under the intro; total C1 = 510f by default)
+               gap 1               (frontGapFrames = 45f)
+               FM_OVERLAY          [S+C1+G1, E-C2lead-G2]  (auto-stretched)
+               gap 2               (endGapFrames = 45f)
+               FM_CARD_END         [E-C2lead, E+O+H] (lead before the content end + under the whole outro)
            V1: content             [S, E]           (never moved)
+           Ending: content ends at E; outro block runs [E, E+O+H]; sequence ends at E+O+H.
         */
         var introStartTicks = S;
-        var frontCardStartTicks = S + effIntroTicks;
-        var prefixEndTicks = S + effIntroTicks + frontCardTicks;
-        var prefixTicks = effIntroTicks + frontCardTicks;
-        var endCardStartTicks = E - endCardTicks;
-        var endCardClamped = false;
-        if (endCardTicks > 0 && endCardStartTicks < prefixEndTicks) {
-            endCardStartTicks = prefixEndTicks;
-            endCardClamped = true;
-            warnings.push({
-                code: "END_CARD_CLAMPED",
-                message: "The content is too short to hold the intro, the start card and the end card end-to-end; the end card was placed right after the start card.",
-                details: { contentTicks: contentSpan, prefixTicks: prefixTicks, endCardTicks: endCardTicks }
-            });
-        }
-        if (endCardTicks <= 0) { endCardStartTicks = E; }
-        var outroStartTicks = Math.max(E, endCardStartTicks + endCardTicks);
-        var totalTicks = outroStartTicks + effOutroTicks;
-        var overlayStartTicks = prefixEndTicks;
-        var overlayTicks = endCardStartTicks - prefixEndTicks;
+        var frontCardStartTicks = S;
+        var prefixTicks = frontCardTicks + frontGapTicks;
+        var overlayStartTicks = S + prefixTicks;
+        var overlayEndTicks = E - endCardLeadTicks - endGapTicks;
+        var overlayTicks = overlayEndTicks - overlayStartTicks;
+        var endCardStartTicks = E - endCardLeadTicks;
         var contentStartTicks = S;
         var contentEndTicks = E;
+        var outroStartTicks = E;
+        var totalTicks = outroStartTicks + effOutroTicks;
 
-        var fpsValue = TICKS_PER_SECOND / frameTicks;
-        var transitionFrames = Math.round(fpsValue * 1.0);
-        if (payload && payload.timing && typeof payload.timing === "object" && payload.timing.transitionFrames !== undefined && payload.timing.transitionFrames !== null && payload.timing.transitionFrames !== "") {
-            var tfNum = Number(payload.timing.transitionFrames);
-            if (!isFinite(tfNum) || tfNum < 0 || Math.floor(tfNum) !== tfNum) {
-                throw new FajrError("INVALID_TIMING", "payload.timing.transitionFrames must be a non-negative integer.", { field: "transitionFrames", value: String(payload.timing.transitionFrames) });
-            }
-            transitionFrames = tfNum;
+        /* Defensive guard: the pre-mutation validation already refused short content. */
+        if (overlayTicks <= 0) {
+            throw new FajrError("CONTENT_TOO_SHORT", "The content is too short to arrange the overlay between the two cards. No clips were changed.", {
+                sequenceName: sequenceName, contentFrames: Math.floor(contentSpan / frameTicks), minimumContentFrames: minContentFrames,
+                overlayFrames: 0, fps: fpsValue
+            });
         }
 
         /* ---- 6. place managed clips (content is never moved) ----
@@ -2206,38 +2237,39 @@ var FajrHost = (function () {
             });
         }
 
+        /* V4 keeps only the intro and the outro. */
         if (effIntroTicks > 0) { placeStrict(titleTrackObj, "title", items.FM_INTRO, introStartTicks, "FM_INTRO", effIntroTicks, false); }
+
+        /* V3 holds the whole card/overlay strip: cardStart -> gap1 -> overlay -> gap2 -> cardEnd. */
         if (frontCardTicks > 0) {
             /* cardStart and cardEnd may be the very same still file (one shared project item), so the
                source out point for THIS card is re-applied immediately before placing it. */
             prepareStill("FM_CARD_START", frontCardTicks, "cardStart", true);
-            placeStrict(titleTrackObj, "title", items.FM_CARD_START, frontCardStartTicks, "FM_CARD_START", frontCardTicks, false);
+            placeStrict(overlayTrackObj, "overlay", items.FM_CARD_START, frontCardStartTicks, "FM_CARD_START", frontCardTicks, false);
         }
-        if (endCardTicks > 0) {
-            prepareStill("FM_CARD_END", endCardTicks, "cardEnd", true);
-            placeStrict(titleTrackObj, "title", items.FM_CARD_END, endCardStartTicks, "FM_CARD_END", endCardTicks, false);
-        }
-        if (effOutroTicks > 0) { placeStrict(titleTrackObj, "title", items.FM_OUTRO, outroStartTicks, "FM_OUTRO", effOutroTicks, false); }
 
         var overlayPlaced = false;
-        if (overlayTicks > 0) {
-            var ovItem = items.FM_OVERLAY;
-            setItemInPointZero(ovItem, frameTicks);
-            var ovRes = setItemOutPointVerified(ovItem, overlayTicks, frameTicks);
-            var ovLenient = false;
-            if (!ovRes.ok) {
-                ovLenient = true;
-                warnings.push({
-                    code: "OVERLAY_OUTPOINT_NOT_SET",
-                    message: "The shared overlay source out point could not be set to the overlay span; the clip may be longer or shorter than intended.",
-                    details: { requestedTicks: overlayTicks, actualTicks: ovRes.actualTicks, lastMode: ovRes.mode, reason: ovRes.reason }
-                });
-            }
-            placeStrict(overlayTrackObj, "overlay", ovItem, overlayStartTicks, "FM_OVERLAY", overlayTicks, ovLenient);
-            overlayPlaced = true;
-        } else {
-            warnings.push({ code: "OVERLAY_SKIPPED", message: "The overlay span is zero or negative; FM_OVERLAY was not placed.", details: { overlayTicks: overlayTicks } });
+        var ovItem = items.FM_OVERLAY;
+        setItemInPointZero(ovItem, frameTicks);
+        var ovRes = setItemOutPointVerified(ovItem, overlayTicks, frameTicks);
+        var ovLenient = false;
+        if (!ovRes.ok) {
+            ovLenient = true;
+            warnings.push({
+                code: "OVERLAY_OUTPOINT_NOT_SET",
+                message: "The shared overlay source out point could not be set to the overlay span; the clip may be longer or shorter than intended.",
+                details: { requestedTicks: overlayTicks, actualTicks: ovRes.actualTicks, lastMode: ovRes.mode, reason: ovRes.reason }
+            });
         }
+        placeStrict(overlayTrackObj, "overlay", ovItem, overlayStartTicks, "FM_OVERLAY", overlayTicks, ovLenient);
+        overlayPlaced = true;
+
+        if (endCardTicks > 0) {
+            prepareStill("FM_CARD_END", endCardTicks, "cardEnd", true);
+            placeStrict(overlayTrackObj, "overlay", items.FM_CARD_END, endCardStartTicks, "FM_CARD_END", endCardTicks, false);
+        }
+
+        if (effOutroTicks > 0) { placeStrict(titleTrackObj, "title", items.FM_OUTRO, outroStartTicks, "FM_OUTRO", effOutroTicks, false); }
 
         /* ---- 7. final verification scan (before transitions, which may adjust clip handles) ---- */
         var finalScan = scanSequence(seq, cfg);
@@ -2309,14 +2341,18 @@ var FajrHost = (function () {
             prefixTicks: prefixTicks,
             contentSpanTicks: contentSpan,
             totalTicks: totalTicks,
-            overlayTicks: overlayTicks > 0 ? overlayTicks : 0,
+            overlayTicks: overlayTicks,
             introTicks: effIntroTicks,
             frontCardTicks: frontCardTicks,
+            frontGapTicks: frontGapTicks,
+            endGapTicks: endGapTicks,
+            endCardLeadTicks: endCardLeadTicks,
             endCardTicks: endCardTicks,
             outroTicks: effOutroTicks,
+            outroHandleTicks: framesToTicks(outroSourceInFrames, frameTicks),
+            minimumContentFrames: minContentFrames,
             oldPrefixTicks: oldPrefixTicksLegacy,
             deltaTicks: 0,
-            endCardClamped: endCardClamped,
             introClamped: effIntroTicks < reqIntroTicks,
             outroClamped: effOutroTicks < reqOutroTicks
         };

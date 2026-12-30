@@ -8,8 +8,10 @@
     "height": 1080,
     "introFrames": 317,
     "outroFrames": 256,
-    "frontCardFrames": 150,
-    "endCardFrames": 90,
+    "frontCardFrames": 510,
+    "frontGapFrames": 45,
+    "endGapFrames": 45,
+    "endCardFrames": 180,
     "introSource": {
       "inSec": 0,
       "outSec": 10.566667
@@ -144,8 +146,10 @@
       "outro": "library/media/outro/outro.mp4",
       "introFrames": 317,
       "outroFrames": 256,
-      "frontCardFrames": 150,
-      "endCardFrames": 90
+      "frontCardFrames": 510,
+      "frontGapFrames": 45,
+      "endGapFrames": 45,
+      "endCardFrames": 180
     },
     {
       "subjectKey": "hadith",
@@ -160,8 +164,10 @@
       "outro": "library/media/outro/outro.mp4",
       "introFrames": 317,
       "outroFrames": 256,
-      "frontCardFrames": 150,
-      "endCardFrames": 90
+      "frontCardFrames": 510,
+      "frontGapFrames": 45,
+      "endGapFrames": 45,
+      "endCardFrames": 180
     },
     {
       "subjectKey": "fikh",
@@ -176,8 +182,10 @@
       "outro": "library/media/outro/outro.mp4",
       "introFrames": 317,
       "outroFrames": 256,
-      "frontCardFrames": 150,
-      "endCardFrames": 90
+      "frontCardFrames": 510,
+      "frontGapFrames": 45,
+      "endGapFrames": 45,
+      "endCardFrames": 180
     },
     {
       "subjectKey": "term",
@@ -192,8 +200,10 @@
       "outro": "library/media/outro/outro.mp4",
       "introFrames": 317,
       "outroFrames": 256,
-      "frontCardFrames": 150,
-      "endCardFrames": 90
+      "frontCardFrames": 510,
+      "frontGapFrames": 45,
+      "endGapFrames": 45,
+      "endCardFrames": 180
     },
     {
       "subjectKey": "sufi",
@@ -208,8 +218,10 @@
       "outro": "library/media/outro/outro.mp4",
       "introFrames": 317,
       "outroFrames": 256,
-      "frontCardFrames": 150,
-      "endCardFrames": 90
+      "frontCardFrames": 510,
+      "frontGapFrames": 45,
+      "endGapFrames": 45,
+      "endCardFrames": 180
     },
     {
       "subjectKey": "nahw",
@@ -224,8 +236,10 @@
       "outro": "library/media/outro/outro.mp4",
       "introFrames": 317,
       "outroFrames": 256,
-      "frontCardFrames": 150,
-      "endCardFrames": 90
+      "frontCardFrames": 510,
+      "frontGapFrames": 45,
+      "endGapFrames": 45,
+      "endCardFrames": 180
     },
     {
       "subjectKey": "usul",
@@ -240,8 +254,10 @@
       "outro": "library/media/outro/outro.mp4",
       "introFrames": 317,
       "outroFrames": 256,
-      "frontCardFrames": 150,
-      "endCardFrames": 90
+      "frontCardFrames": 510,
+      "frontGapFrames": 45,
+      "endGapFrames": 45,
+      "endCardFrames": 180
     }
   ]
 }

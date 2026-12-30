@@ -33,7 +33,7 @@
     { key: 'nahw', label: 'النحو', sequenceLabel: 'نحو', book: 'كتاب الإعراب عن قواعد الإعراب' },
     { key: 'usul', label: 'أصول الفقه', sequenceLabel: 'أصول', book: 'كتاب سلم الوصول إلى علم الأصول' }
   ];
-  var FALLBACK_TIMING = { introFrames: 317, frontCardFrames: 150, endCardFrames: 90, outroFrames: 256, fps: 30 };
+  var FALLBACK_TIMING = { introFrames: 317, frontCardFrames: 510, frontGapFrames: 45, endGapFrames: 45, endCardFrames: 180, outroFrames: 256, introSourceInFrames: 0, outroSourceInFrames: 30, fps: 30 };
 
   /* ---------------------------------------------------------------- */
   /* Pure helpers                                                      */
@@ -275,6 +275,8 @@
       var defTiming = {
         introFrames: numOr(defaults.introFrames, 0),
         frontCardFrames: numOr(defaults.frontCardFrames, 0),
+        frontGapFrames: numOr(defaults.frontGapFrames, 45),
+        endGapFrames: numOr(defaults.endGapFrames, 45),
         endCardFrames: numOr(defaults.endCardFrames, 0),
         outroFrames: numOr(defaults.outroFrames, 0),
         fps: numOr(defaults.fps, 30)
@@ -303,7 +305,9 @@
         timing: {
           introFrames: numOr(firstValue(t.introFrames, t.intro, e.introFrames, e.introDurationFrames), defTiming.introFrames),
           frontCardFrames: numOr(firstValue(t.frontCardFrames, t.frontCard, t.cardStartFrames, e.frontCardFrames, e.frontCardDurationFrames), defTiming.frontCardFrames),
-          endCardFrames: numOr(firstValue(t.endCardFrames, t.endCard, t.cardEndFrames, e.endCardFrames, e.endCardDurationFrames), defTiming.endCardFrames),
+          frontGapFrames: numOr(firstValue(t.frontGapFrames, t.gapAfterCardStartFrames, t.cardGapFrames, e.frontGapFrames, e.gapAfterCardStartFrames, e.cardGapFrames), defTiming.frontGapFrames),
+          endGapFrames: numOr(firstValue(t.endGapFrames, t.gapBeforeEndCardFrames, e.endGapFrames, e.gapBeforeEndCardFrames), defTiming.endGapFrames),
+          endCardFrames: numOr(firstValue(t.endCardFrames, t.endCard, t.cardEndFrames, e.endCardFrames, e.endCardDurationFrames, e.endCardLeadFrames), defTiming.endCardFrames),
           outroFrames: numOr(firstValue(t.outroFrames, t.outro, e.outroFrames, e.outroDurationFrames), defTiming.outroFrames),
           // Handle pre-roll frames baked into the split media (0 when the media has no handles).
           introSourceInFrames: Math.max(0, Math.floor(numOr(firstValue(t.introSourceInFrames, e.introSourceInFrames, defaults.introSourceInFrames), 0))),
@@ -390,10 +394,12 @@
           timing: {
             introFrames: FALLBACK_TIMING.introFrames,
             frontCardFrames: FALLBACK_TIMING.frontCardFrames,
+            frontGapFrames: FALLBACK_TIMING.frontGapFrames,
+            endGapFrames: FALLBACK_TIMING.endGapFrames,
             endCardFrames: FALLBACK_TIMING.endCardFrames,
             outroFrames: FALLBACK_TIMING.outroFrames,
-            introSourceInFrames: 0,
-            outroSourceInFrames: 0,
+            introSourceInFrames: FALLBACK_TIMING.introSourceInFrames,
+            outroSourceInFrames: FALLBACK_TIMING.outroSourceInFrames,
             fps: FALLBACK_TIMING.fps
           },
           bins: null
@@ -468,7 +474,7 @@
         key: subjectKey, label: fallbackLabel, sequenceLabel: fallbackLabel,
         generatorSubjectKey: subjectKey, book: (hub && hub.book) ? String(hub.book) : '',
         intro: null, outro: null, overlay: null, logo: null, baseThumb: null, cardStart: null, cardEnd: null,
-        timing: { introFrames: 0, frontCardFrames: 0, endCardFrames: 0, outroFrames: 0, fps: 30 },
+        timing: { introFrames: 0, frontCardFrames: 0, frontGapFrames: 0, endGapFrames: 0, endCardFrames: 0, outroFrames: 0, introSourceInFrames: 0, outroSourceInFrames: 0, fps: 30 },
         bins: null
       };
     }
@@ -986,6 +992,8 @@
       var timing = {
         introFrames: numOr(t.introFrames, 0),
         frontCardFrames: numOr(t.frontCardFrames, 0),
+        frontGapFrames: numOr(t.frontGapFrames, 45),
+        endGapFrames: numOr(t.endGapFrames, 45),
         endCardFrames: numOr(t.endCardFrames, 0),
         outroFrames: numOr(t.outroFrames, 0),
         introSourceInFrames: numOr(t.introSourceInFrames, 0),
@@ -1015,7 +1023,18 @@
       payload.dateCompact = compactDate(row.date);
 
       if (setLabel) setLabel('جارٍ ترتيب المقدمة والنهاية…');
-      await c.callHost('arrangeSequence', payload, { timeoutMs: 240000 });
+      try {
+        await c.callHost('arrangeSequence', payload, { timeoutMs: 240000 });
+      } catch (arrErr) {
+        if (arrErr && arrErr.code === 'CONTENT_TOO_SHORT') {
+          var det = arrErr.details || {};
+          var foundSec = numOr(det.contentSeconds, 0);
+          var minSec = numOr(det.minimumContentSeconds, 0);
+          var minFrames = numOr(det.minimumContentFrames, 0);
+          throw new Error('المحتوى قصير جدًا للترتيب: مدته ' + foundSec.toFixed(2) + ' ثانية، والحد الأدنى ' + minSec.toFixed(2) + ' ثانية (' + minFrames + ' إطارًا عند ' + numOr(det.fps, timing.fps) + ' fps). أضف مقطع المحتوى كاملًا أو لا تستخدم «رتّب». لم يُغيَّر شيء في التسلسل.');
+        }
+        throw arrErr;
+      }
 
       state.projectState.applied[row.sequenceName] = { arranged: true, arrangedAt: new Date().toISOString() };
       try { saveProjectState(); } catch (e) { /* state is best effort; the host flag still counts */ }

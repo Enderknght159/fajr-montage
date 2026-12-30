@@ -220,7 +220,8 @@ response itself, so a flat `{ok:true, appVersion:…}` would also work. The real
     "logoPath": "<lib>\\assets\\logos\\tafsir.png",
     "baseThumbPath": ""
   },
-  "timing": { "introFrames": 317, "frontCardFrames": 150, "endCardFrames": 90, "outroFrames": 256, "fps": 30 },
+  "timing": { "introFrames": 317, "frontCardFrames": 510, "frontGapFrames": 45, "endGapFrames": 45,
+              "endCardFrames": 180, "outroFrames": 256, "introSourceInFrames": 0, "outroSourceInFrames": 30, "fps": 30 },
   "contentTrack": 0, "titleTrack": 3, "overlayTrack": 2,
   "bins": { …only if library.json defines bins… },
   "subjectLabel": "التفسير", "sequenceLabel": "تفسير", "lessonNo": 180,
@@ -240,7 +241,10 @@ response itself, so a flat `{ok:true, appVersion:…}` would also work. The real
 * `bins` is omitted unless `library.json` (subject entry or top level) defines it; the host then
   uses its own `DEFAULT_BINS`.
 * `timing` values come from the library subject entry (frame counts directly on the entry, `fps`
-  from `defaults.fps`); `fps <= 0` is rejected before calling the host.
+  from `defaults.fps`, `frontGapFrames`/`endGapFrames` default 45 when absent, handle offsets
+  from `defaults`); `fps <= 0` is rejected before calling the host. When the host returns
+  `CONTENT_TOO_SHORT` the controller replaces the message with a clear Arabic error stating the
+  content length, the 28-second minimum and that nothing changed.
 * `contentTrack` comes from `config.contentTrack`; `titleTrack` is always 3, `overlayTrack` always 2
   (the host rejects sequences without those video tracks or when tracks collide).
 
@@ -260,7 +264,9 @@ Shape read (v1.0.0, `library\library.json`):
 ```json
 {
   "version": "1.0.0",
-  "defaults": { "fps": 30, "introFrames": 317, "outroFrames": 256, "frontCardFrames": 150, "endCardFrames": 90 },
+  "defaults": { "fps": 30, "introFrames": 317, "outroFrames": 256, "frontCardFrames": 510,
+                "frontGapFrames": 45, "endGapFrames": 45, "endCardFrames": 180,
+                "handleFrames": 30, "introSourceInFrames": 0, "outroSourceInFrames": 30 },
   "exportPreset": { "path": "library/presets/default.epr", "status": "ready" },
   "subjects": [ {
     "subjectKey": "tafsir", "generatorSubjectKey": "tafsir", "sequenceLabel": "تفسير",
@@ -268,7 +274,8 @@ Shape read (v1.0.0, `library\library.json`):
     "overlay": "library/assets/overlays/tafsir.png", "logo": "library/assets/logos/tafsir.png",
     "baseThumb": "library/assets/thumbs/tafsir.png",
     "intro": "library/media/intro/intro.mp4", "outro": "library/media/outro/outro.mp4",
-    "introFrames": 317, "outroFrames": 256, "frontCardFrames": 150, "endCardFrames": 90
+    "introFrames": 317, "outroFrames": 256, "frontCardFrames": 510,
+    "frontGapFrames": 45, "endGapFrames": 45, "endCardFrames": 180
   } ]
 }
 ```

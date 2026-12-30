@@ -82,9 +82,10 @@ test('library.json: metadata, versions and timing defaults', () => {
     {
       fps: lib.defaults.fps, width: lib.defaults.width, height: lib.defaults.height,
       introFrames: lib.defaults.introFrames, outroFrames: lib.defaults.outroFrames,
-      frontCardFrames: lib.defaults.frontCardFrames, endCardFrames: lib.defaults.endCardFrames,
+      frontCardFrames: lib.defaults.frontCardFrames, frontGapFrames: lib.defaults.frontGapFrames,
+      endGapFrames: lib.defaults.endGapFrames, endCardFrames: lib.defaults.endCardFrames,
     },
-    { fps: 30, width: 1920, height: 1080, introFrames: 317, outroFrames: 256, frontCardFrames: 150, endCardFrames: 90 }
+    { fps: 30, width: 1920, height: 1080, introFrames: 317, outroFrames: 256, frontCardFrames: 510, frontGapFrames: 45, endGapFrames: 45, endCardFrames: 180 }
   );
   assert.equal(lib.defaults.introSource.inSec, 0);
   assert.ok(Math.abs(lib.defaults.introSource.outSec - 10.566667) < 1e-4);
@@ -100,8 +101,10 @@ test('subjects: all 7 hub keys mapped exactly', () => {
     assert.equal(s.generatorSubjectKey, s.subjectKey, `generatorSubjectKey for ${s.subjectKey}`);
     assert.equal(s.introFrames, 317);
     assert.equal(s.outroFrames, 256);
-    assert.equal(s.frontCardFrames, 150);
-    assert.equal(s.endCardFrames, 90);
+    assert.equal(s.frontCardFrames, 510);
+    assert.equal(s.frontGapFrames, 45);
+    assert.equal(s.endGapFrames, 45);
+    assert.equal(s.endCardFrames, 180);
     assert.ok(BASE_THUMB_KEYS.includes(s.subjectKey) ? typeof s.baseThumb === 'string' : s.baseThumb === null,
       `baseThumb availability for ${s.subjectKey}`);
     assert.ok(s.overlay.endsWith(`/overlays/${s.subjectKey}.png`));

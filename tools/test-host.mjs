@@ -203,7 +203,8 @@ test("JSX mentions every required field and error code", () => {
     "ASSET_MISSING", "ASSET_IMPORT_FAILED", "SET_OUTPOINT_FAILED", "PLACEMENT_FAILED", "PLACEMENT_VERIFICATION_FAILED",
     "MOVE_FAILED", "REMOVE_FAILED", "SCAN_FAILED", "RENAME_FAILED", "NAME_CONFLICT_TEMPLATE",
     "PRESET_NOT_FOUND", "OUTPUT_DIR_MISSING", "EXPORT_FAILED", "EXPORT_NO_OUTPUT",
-    "INTRO_CLAMPED", "OUTRO_CLAMPED", "OVERLAY_OUTPOINT_NOT_SET", "OVERLAY_DURATION_MISMATCH", "OVERLAY_SKIPPED",
+    "INTRO_CLAMPED", "OUTRO_CLAMPED", "OVERLAY_OUTPOINT_NOT_SET", "OVERLAY_DURATION_MISMATCH", "CONTENT_TOO_SHORT",
+    "SET_INPOINT_FAILED", "frontGapFrames", "endGapFrames",
     "BIN_MOVE_FAILED", "REQUEST_READ_FAILED", "ERR_READ", "ERR_PARSE", "ERR_BAD_REQUEST", "ERR_WRITE",
   ];
   const missing = required.filter((k) => !HOST_SOURCE.includes(k));
@@ -716,7 +717,7 @@ function callHost(env, action, payload = {}, opts = {}) {
   return { ret, resp, raw, reqPath, resPath: target };
 }
 
-const TIMING = () => ({ introFrames: 30, frontCardFrames: 15, endCardFrames: 20, outroFrames: 30, fps: 30 });
+const TIMING = () => ({ introFrames: 30, frontCardFrames: 15, frontGapFrames: 45, endGapFrames: 45, endCardFrames: 20, outroFrames: 30, introSourceInFrames: 0, outroSourceInFrames: 0, fps: 30 });
 
 function assetsPayload(env, flip = false) {
   const f = (p) => (flip ? p.replace(/\\/g, "/") : p);
@@ -748,14 +749,16 @@ function layoutF(seq) {
 }
 
 function standardLayoutF() {
-  /* content stays at lecture = 2s..12s = 60..360 frames (300f). Title/overlay blocks sit on top:
-     prefix = 30 + 15 = 45f covering [60,105]; endCard 20f covers the last 20f [340,360];
-     outro [360,390]; overlay between them [105,340]. Total = 390f. */
+  /* content stays at lecture = 2s..12s = 60..360 frames (300f).
+     V4: intro [60,90], outro [360,390].
+     V3: cardStart [S,S+15]=[60,75] -> gap1 45f -> overlay [120, 360-20-45=295] (175f)
+         -> gap2 45f -> cardEnd [340, 360+30=390] (50f; lead 20f + whole outro 30f).
+     Total = 390f. */
   return {
     V1: [["lecture.mp4", 60, 360]],
     V2: [["broll.mp4", 60, 120]],
-    V3: [["FM_OVERLAY", 105, 340]],
-    V4: [["FM_INTRO", 60, 90], ["FM_CARD_START", 90, 105], ["FM_CARD_END", 340, 360], ["FM_OUTRO", 360, 390]],
+    V3: [["FM_CARD_START", 60, 75], ["FM_OVERLAY", 120, 295], ["FM_CARD_END", 340, 390]],
+    V4: [["FM_INTRO", 60, 90], ["FM_OUTRO", 360, 390]],
     A1: [["lecture_audio.wav", 60, 360]],
     A2: [],
   };
@@ -1114,39 +1117,45 @@ test("arrangeSequence overlays the title blocks on the content and adds six Cros
   const s = r.resp.data.summary;
   eq(s.sequenceName, "درس 1");
   eq(s.subject, "درس تجريبي");
-  near(s.prefixSeconds, 1.5, 1e-12, "prefixSeconds = intro+frontCard composite cover");
+  near(s.prefixSeconds, 2.0, 1e-12, "prefixSeconds = frontCard + gap1 before the overlay");
   near(s.contentStartSeconds, 2.0, 1e-12, "contentStartSeconds (kept)");
   near(s.contentEndSeconds, 12.0, 1e-12, "contentEndSeconds (kept)");
-  near(s.totalSeconds, 390 / 30, 1e-12, "totalSeconds = content end + outro");
-  near(s.frontCardStart, 3.0, 1e-12, "frontCardStart = content start + intro");
-  near(s.endCardStart, 340 / 30, 1e-12, "endCardStart = content end - endCard");
+  near(s.totalSeconds, 390 / 30, 1e-12, "totalSeconds = content end + outro block");
+  near(s.frontCardStart, 2.0, 1e-12, "frontCardStart = content start (card sits under the intro)");
+  near(s.endCardStart, 340 / 30, 1e-12, "endCardStart = content end - endCard lead");
   near(s.outroStart, 12.0, 1e-12, "outroStart = content end");
   near(s.introStart, 2.0, 1e-12, "introStart = content start");
-  near(s.overlayStartSeconds, 105 / 30, 1e-12, "overlayStart");
+  near(s.overlayStartSeconds, 120 / 30, 1e-12, "overlayStart = S + frontCard + gap1");
   eq(s.contentClipCount, 1);
   eq(s.removedManaged, 0);
   eq(s.movedClips, 0, "content is never moved");
-  eq(s.prefixTicks, F(45));
+  eq(s.prefixTicks, F(60), "prefix = 15f cardStart + 45f gap1");
   eq(s.contentSpanTicks, F(300));
   eq(s.totalTicks, F(390));
-  eq(s.overlayTicks, F(235), "overlay spans after front card .. start of end card");
+  eq(s.overlayTicks, F(175), "overlay spans S+60 .. E-65");
+  eq(s.frontCardTicks, F(15));
+  eq(s.frontGapTicks, F(45));
+  eq(s.endGapTicks, F(45));
+  eq(s.endCardLeadTicks, F(20));
+  eq(s.endCardTicks, F(50), "end card = 20f lead + 30f outro block");
+  eq(s.minimumContentFrames, 185, "15+45+45+20 overhead + 2*30 transition frames");
   eq(s.transitionFrames, 30, "default transition = 1 s at 30 fps");
   eq(s.introClamped, false);
   eq(s.outroClamped, false);
-  eq(s.endCardClamped, false);
   eq(s.layoutMode, "overlay-content");
 
-  /* exactly six Cross Dissolve transitions, all 1 s (30 frames), applied through the QE DOM:
-     intro*cardStart, cardStart*gap, gap*overlay, overlay*gap, gap*cardEnd, cardEnd*outro.
-     Nothing on FM_INTRO (head or tail) and nothing on FM_OUTRO (head or tail). */
+  /* exactly six one-sided Cross Dissolve transitions, all 1 s (30 frames), applied through the QE DOM:
+     FM_INTRO tail (V4), FM_CARD_START tail (V3), FM_OVERLAY head+tail (V3),
+     FM_CARD_END head (V3), FM_OUTRO head (V4). Nothing else. */
   eq(env.transitions.length, 6, "6 transitions added");
-  chk(env.transitions.every((t) => t.clipName !== "FM_INTRO" && t.clipName !== "FM_OUTRO"), "no transition attached to intro or outro");
   const byLabel = {};
   for (const t of env.transitions) { byLabel[[t.trackIndex, t.clipName, t.atEnd ? "end" : "start"].join("|")] = t; }
   const expectTrans = [
-    [3, "FM_CARD_START", false], [3, "FM_CARD_START", true],
+    [3, "FM_INTRO", true],
+    [2, "FM_CARD_START", true],
     [2, "FM_OVERLAY", false], [2, "FM_OVERLAY", true],
-    [3, "FM_CARD_END", false], [3, "FM_CARD_END", true],
+    [2, "FM_CARD_END", false],
+    [3, "FM_OUTRO", false],
   ];
   for (const [ti, tag, atEnd] of expectTrans) {
     const t = byLabel[[ti, tag, atEnd ? "end" : "start"].join("|")];
@@ -1164,8 +1173,8 @@ test("arrangeSequence overlays the title blocks on the content and adds six Cros
   eq(findProjectItem(env, env.paths.intro)._srcIn, 0);
   eq(findProjectItem(env, env.paths.outro)._srcOut, null, "outro natural == requested -> cleared");
   eq(findProjectItem(env, env.paths.cardStart)._srcOut, F(15), "card start still out point");
-  eq(findProjectItem(env, env.paths.cardEnd)._srcOut, F(20), "card end still out point");
-  eq(findProjectItem(env, env.paths.overlay)._srcOut, F(235), "overlay out point");
+  eq(findProjectItem(env, env.paths.cardEnd)._srcOut, F(50), "card end still out point = lead 20f + outro 30f");
+  eq(findProjectItem(env, env.paths.overlay)._srcOut, F(175), "overlay out point");
   eq(findProjectItem(env, env.paths.cardStart)._srcIn, 0);
 
   /* assets imported into the assets bin */
@@ -1181,38 +1190,43 @@ test("arrangeSequence overlays the title blocks on the content and adds six Cros
   eq(v1._start, F(60), "content untouched at its original start");
 });
 
-test("arrangeSequence honours handle frames: intro trims to 0..requested (tail handle left), outro starts after pre-roll", () => {
+test("arrangeSequence includes the outro head handle in the placed block and leaves the intro tail handle out", () => {
   const env = makeFixture();
-  env.mediaDurations[env.paths.intro] = 75 * F30; // 30 requested + 45 handle frames available at the tail
-  env.mediaDurations[env.paths.outro] = 60 * F30; // 15 head handle + 30 requested + 15 tail available
+  env.mediaDurations[env.paths.intro] = 75 * F30; // 30 requested + 45 unused tail handle frames
+  env.mediaDurations[env.paths.outro] = 60 * F30; // 15 head handle + 30 real + 15 extra tail available
   const timing = Object.assign(TIMING(), { introSourceInFrames: 0, outroSourceInFrames: 15 });
   const r = callHost(env, "arrangeSequence", arrangePayload(env, { timing }));
   eq(r.resp.ok, true, JSON.stringify(r.resp));
-  deepEq(layoutF(env.target), standardLayoutF(), "layout unchanged with handle media");
+  const expected = standardLayoutF();
+  expected.V3[2] = ["FM_CARD_END", 340, 405]; // lead 20 + outro block (30 real + 15 head handle) = 65f
+  expected.V4[1] = ["FM_OUTRO", 360, 405];    // the WHOLE outro block starts at the content end
+  deepEq(layoutF(env.target), expected, "outro block includes its head handle; end card stretches under it");
   eq(findProjectItem(env, env.paths.intro)._srcIn, 0, "intro usable range starts at 0");
-  eq(findProjectItem(env, env.paths.intro)._srcOut, F(30), "intro out point = requested, leaving a 45f tail handle");
-  eq(findProjectItem(env, env.paths.outro)._srcIn, F(15), "outro starts after 15 head handle frames");
-  eq(findProjectItem(env, env.paths.outro)._srcOut, F(45), "outro out point = baseIn + requested (15 + 30)");
-  eq(findProjectItem(env, env.paths.outro)._srcOut - findProjectItem(env, env.paths.outro)._srcIn, F(30), "outro visible clip = 30f");
+  eq(findProjectItem(env, env.paths.intro)._srcOut, F(30), "intro out point = requested, leaving a 45f tail handle unused");
+  eq(findProjectItem(env, env.paths.outro)._srcIn, 0, "outro is NOT trimmed from the head: handle stays inside the clip");
+  eq(findProjectItem(env, env.paths.outro)._srcOut, F(45), "outro out point = real requested + head handle");
+  eq(findProjectItem(env, env.paths.cardEnd)._srcOut, F(65), "end card = lead 20 + outro block 45");
+  eq(r.resp.data.summary.totalTicks, F(405));
+  eq(r.resp.data.summary.endCardTicks, F(65));
   chk(env.transitions.every((t) => t.frames === 30), "transitions remain 30 frames");
   /* idempotent with handle offsets */
   const r2 = callHost(env, "arrangeSequence", arrangePayload(env, { timing }));
   eq(r2.resp.ok, true, JSON.stringify(r2.resp));
-  deepEq(layoutF(env.target), standardLayoutF(), "idempotent with handles");
-  eq(findProjectItem(env, env.paths.outro)._srcIn, F(15));
+  deepEq(layoutF(env.target), expected, "idempotent with handles");
+  eq(findProjectItem(env, env.paths.outro)._srcIn, 0);
   eq(findProjectItem(env, env.paths.outro)._srcOut, F(45));
 });
 
-test("arrangeSequence fails with SET_INPOINT_FAILED before mutating when the pre-roll in point is refused", () => {
+test("arrangeSequence fails with SET_INPOINT_FAILED before mutating when an intro pre-roll in point is refused", () => {
   for (const cfg of [{ inPointNoop: true }, { inPointThrows: true }]) {
     const env = makeFixture({ cfg });
-    env.mediaDurations[env.paths.outro] = 60 * F30;
+    env.mediaDurations[env.paths.intro] = 75 * F30;
     const before = layoutF(env.target);
-    const timing = Object.assign(TIMING(), { outroSourceInFrames: 15 });
+    const timing = Object.assign(TIMING(), { introSourceInFrames: 15 });
     const r = callHost(env, "arrangeSequence", arrangePayload(env, { timing }));
     eq(r.resp.ok, false);
     eq(r.resp.error.code, "SET_INPOINT_FAILED", JSON.stringify(r.resp.error));
-    eq(r.resp.error.details.asset, "outro");
+    eq(r.resp.error.details.asset, "intro");
     eq(r.resp.error.details.requestedTicks, F(15));
     deepEq(layoutF(env.target), before, "sequence untouched");
   }
@@ -1292,8 +1306,8 @@ test("arrangeSequence re-fits title blocks after the user adds another content c
   const expected = {
     V1: [["lecture.mp4", 60, 360], ["extra.mp4", 400, 430]],
     V2: [["broll.mp4", 60, 120]],
-    V3: [["FM_OVERLAY", 105, 410]],
-    V4: [["FM_INTRO", 60, 90], ["FM_CARD_START", 90, 105], ["FM_CARD_END", 410, 430], ["FM_OUTRO", 430, 460]],
+    V3: [["FM_CARD_START", 60, 75], ["FM_OVERLAY", 120, 365], ["FM_CARD_END", 410, 460]],
+    V4: [["FM_INTRO", 60, 90], ["FM_OUTRO", 430, 460]],
     A1: [["lecture_audio.wav", 60, 360]],
     A2: [],
   };
@@ -1306,7 +1320,7 @@ test("arrangeSequence re-fits title blocks after the user adds another content c
   near(s.contentEndSeconds - s.contentStartSeconds, 370 / 30, 1e-12, "new content span seconds");
   near(s.endCardStart, 410 / 30, 1e-12);
   near(s.totalSeconds, 460 / 30, 1e-12);
-  eq(s.overlayTicks, F(305));
+  eq(s.overlayTicks, F(245));
   eq(env.transitions.length, 12);
 });
 
@@ -1329,7 +1343,7 @@ test("arrangeSequence recovers when FM_INTRO is missing", () => {
   eq(r.resp.ok, true, JSON.stringify(r.resp));
   deepEq(layoutF(env.target), standardLayoutF(), "layout restored");
   eq(r.resp.data.summary.removedManaged, 4);
-  eq(r.resp.data.summary.oldPrefixTicks, F(15), "old prefix now only sees FM_CARD_START");
+  eq(r.resp.data.summary.oldPrefixTicks, 0, "title track (V4) no longer carries FM_CARD_START, so the legacy prefix is 0");
   eq(r.resp.data.summary.deltaTicks, 0, "no shift delta any more");
 });
 
@@ -1337,12 +1351,14 @@ test("arrangeSequence keeps inner gaps and never touches other tracks or audio",
   const env = makeFixture({ target: { name: "gaps", clips: [{ name: "a", start: 3, end: 6 }, { name: "b", start: 8, end: 11 }], v2: [{ name: "broll.mp4", start: 4, end: 5 }] } });
   const r = callHost(env, "arrangeSequence", arrangePayload(env));
   eq(r.resp.ok, true, JSON.stringify(r.resp));
-  /* S = 3s = 90f, E = 11s = 330f; prefix [90,135]; endCard [310,330]; outro [330,360]; overlay [135,310] */
+  /* S = 3s = 90f, E = 11s = 330f.
+     V3: cardStart [90,105] -> gap1 [105,150] -> overlay [150,265] -> gap2 [265,310] -> cardEnd [310,360]
+     V4: intro [90,120], outro [330,360]. */
   const expected = {
     V1: [["a.mp4", 90, 180], ["b.mp4", 240, 330]],
     V2: [["broll.mp4", 120, 150]],
-    V3: [["FM_OVERLAY", 135, 310]],
-    V4: [["FM_INTRO", 90, 120], ["FM_CARD_START", 120, 135], ["FM_CARD_END", 310, 330], ["FM_OUTRO", 330, 360]],
+    V3: [["FM_CARD_START", 90, 105], ["FM_OVERLAY", 150, 265], ["FM_CARD_END", 310, 360]],
+    V4: [["FM_INTRO", 90, 120], ["FM_OUTRO", 330, 360]],
     A1: [["a_audio.wav", 90, 180], ["b_audio.wav", 240, 330]],
     A2: [],
   };
@@ -1424,8 +1440,8 @@ test("arrangeSequence validates track indices and rejects overlapping managed tr
   const l = layoutF(env2.target);
   eq(l.V2[0][0], "lecture.mp4");
   eq(l.V2[0][1], 60, "content on custom track is not moved");
-  deepEq(l.V1, [["FM_OVERLAY", 105, 340]], "overlay on custom track");
-  deepEq(l.V4, standardLayoutF().V4, "title track unchanged");
+  deepEq(l.V1, standardLayoutF().V3, "cardStart + overlay + cardEnd strip on the custom overlay track");
+  deepEq(l.V4, standardLayoutF().V4, "title track (intro + outro only) unchanged");
 });
 
 test("arrangeSequence errors on unknown sequence and invalid payload", () => {
@@ -1521,19 +1537,19 @@ test("arrangeSequence reports why import failed (import-failed / imported-item-n
 
 test("arrangeSequence clamps a too-long intro to the media length and warns INTRO_CLAMPED", () => {
   const env = makeFixture();
-  const timing = { introFrames: 60, frontCardFrames: 15, endCardFrames: 20, outroFrames: 30, fps: 30 };
+  const timing = Object.assign(TIMING(), { introFrames: 60 });
   const r = callHost(env, "arrangeSequence", arrangePayload(env, { timing }));
   eq(r.resp.ok, true, JSON.stringify(r.resp));
   chk(warningCodes(r.resp).includes("INTRO_CLAMPED"), "INTRO_CLAMPED warning");
   const l = layoutF(env.target);
-  deepEq(l.V4, [["FM_INTRO", 60, 105], ["FM_CARD_START", 105, 120], ["FM_CARD_END", 340, 360], ["FM_OUTRO", 360, 390]], "clamped intro over content start");
-  deepEq(l.V3, [["FM_OVERLAY", 120, 340]], "overlay starts after the clamped front card");
+  deepEq(l.V4, [["FM_INTRO", 60, 105], ["FM_OUTRO", 360, 390]], "clamped intro over content start; outro alone on V4");
+  deepEq(l.V3, [["FM_CARD_START", 60, 75], ["FM_OVERLAY", 120, 295], ["FM_CARD_END", 340, 390]], "card strip unaffected by the shorter intro");
   deepEq(l.V1, [["lecture.mp4", 60, 360]], "content untouched");
   deepEq(l.A1, [["lecture_audio.wav", 60, 360]]);
   deepEq(l.V2, [["broll.mp4", 60, 120]]);
   const s = r.resp.data.summary;
   near(s.prefixSeconds, 2.0, 1e-12);
-  near(s.frontCardStart, 105 / 30, 1e-12);
+  near(s.frontCardStart, 2.0, 1e-12);
   near(s.totalSeconds, 390 / 30, 1e-12);
   eq(s.introClamped, true);
   eq(s.outroClamped, false);
@@ -1547,11 +1563,11 @@ test("arrangeSequence clamps a too-long intro to the media length and warns INTR
 
 test("arrangeSequence clamps a too-long outro to the media length and warns OUTRO_CLAMPED", () => {
   const env = makeFixture();
-  const timing = { introFrames: 30, frontCardFrames: 15, endCardFrames: 20, outroFrames: 45, fps: 30 };
+  const timing = Object.assign(TIMING(), { outroFrames: 45 });
   const r = callHost(env, "arrangeSequence", arrangePayload(env, { timing }));
   eq(r.resp.ok, true, JSON.stringify(r.resp));
   chk(warningCodes(r.resp).includes("OUTRO_CLAMPED"), "OUTRO_CLAMPED warning");
-  deepEq(layoutF(env.target), standardLayoutF(), "outro clamped to its 30 frames");
+  deepEq(layoutF(env.target), standardLayoutF(), "outro clamped to its 30 frames; end card follows the effective outro");
   const s = r.resp.data.summary;
   eq(s.outroClamped, true);
   eq(s.outroTicks, F(30));
@@ -1562,19 +1578,19 @@ test("arrangeSequence clamps a too-long outro to the media length and warns OUTR
 });
 
 test("arrangeSequence places nothing for zero-frame blocks; overlay spans the whole content", () => {
-  /* content = 0..0.5 s = 15 frames, all blocks zero -> total 15 frames, overlay 0..15, no transitions */
-  const env = makeFixture({ target: { name: "zero", clips: [{ name: "c", start: 0, end: 0.5 }] } });
-  const timing = { introFrames: 0, frontCardFrames: 0, endCardFrames: 0, outroFrames: 0, fps: 30 };
+  /* default content 60..360 (300f); all blocks and gaps zero -> total 360f, overlay 60..360, only 2 transitions */
+  const env = makeFixture();
+  const timing = { introFrames: 0, frontCardFrames: 0, frontGapFrames: 0, endGapFrames: 0, endCardFrames: 0, outroFrames: 0, introSourceInFrames: 0, outroSourceInFrames: 0, fps: 30 };
   const r = callHost(env, "arrangeSequence", arrangePayload(env, { timing }));
   eq(r.resp.ok, true, JSON.stringify(r.resp));
   const l = layoutF(env.target);
   deepEq(l.V4, [], "no title clips");
-  deepEq(l.V3, [["FM_OVERLAY", 0, 15]], "overlay spans the full content");
-  deepEq(l.V1, [["c.mp4", 0, 15]], "content untouched");
+  deepEq(l.V3, [["FM_OVERLAY", 60, 360]], "overlay spans the full content");
+  deepEq(l.V1, [["lecture.mp4", 60, 360]], "content untouched");
   deepEq(r.resp.data.warnings, [], "no warnings");
   eq(r.resp.data.summary.prefixTicks, 0);
-  eq(r.resp.data.summary.totalTicks, F(15));
-  eq(r.resp.data.summary.overlayTicks, F(15));
+  eq(r.resp.data.summary.totalTicks, F(360));
+  eq(r.resp.data.summary.overlayTicks, F(300));
   eq(r.resp.data.summary.transitions.length, 2, "only overlay head/tail transitions");
   eq(env.transitions.length, 2);
   /* re-arrange stays idempotent without any intro prefix */
@@ -1584,28 +1600,47 @@ test("arrangeSequence places nothing for zero-frame blocks; overlay spans the wh
   eq(r2.resp.data.summary.removedManaged, 1, "only FM_OVERLAY was managed");
 });
 
-test("arrangeSequence clamps the end card and skips the overlay when content is shorter than the title blocks", () => {
-  /* content = 15 frames, intro 10 + frontCard 10 = 20f > content; endCard 5f would start before it ends */
-  const env = makeFixture({ target: { name: "short", clips: [{ name: "c", start: 0, end: 0.5 }] } });
-  const timing = { introFrames: 10, frontCardFrames: 10, endCardFrames: 5, outroFrames: 0, fps: 30 };
-  const r = callHost(env, "arrangeSequence", arrangePayload(env, { timing }));
-  eq(r.resp.ok, true, JSON.stringify(r.resp));
-  const l = layoutF(env.target);
-  deepEq(l.V4, [["FM_INTRO", 0, 10], ["FM_CARD_START", 10, 20], ["FM_CARD_END", 20, 25]], "end card clamped after front card");
-  deepEq(l.V3, [], "no overlay clip");
-  deepEq(l.V1, [["c.mp4", 0, 15]], "content untouched");
-  const codes = warningCodes(r.resp);
-  chk(codes.includes("END_CARD_CLAMPED"), "END_CARD_CLAMPED warning");
-  chk(codes.includes("OVERLAY_SKIPPED"), "OVERLAY_SKIPPED warning");
-  const s = r.resp.data.summary;
-  eq(s.endCardClamped, true);
-  eq(s.overlayTicks, 0);
-  eq(s.totalTicks, F(25));
-  eq(s.transitions.length, 3, "intro->card, cardStart-out and cardEnd-in only");
-  /* idempotent */
-  const r2 = callHost(env, "arrangeSequence", arrangePayload(env, { timing }));
-  eq(r2.resp.ok, true, JSON.stringify(r2.resp));
-  deepEq(layoutF(env.target), l, "clamped short layout idempotent");
+test("arrangeSequence stops with a clear CONTENT_TOO_SHORT error before mutating when content is too short", () => {
+  /* Fixed overhead = frontCard 15 + gap1 45 + gap2 45 + endCardLead 20 = 125f; overlay needs >= 2*30 = 60f
+     -> minimum content = 185 frames. */
+  const mk = (endFrame) => makeFixture({ target: { name: "short", clips: [{ name: "c", start: 0, end: endFrame / 30 }] } });
+
+  const env = mk(15); // 15f: far too short
+  const before = layoutF(env.target);
+  const r = callHost(env, "arrangeSequence", arrangePayload(env));
+  eq(r.resp.ok, false);
+  eq(r.resp.error.code, "CONTENT_TOO_SHORT");
+  eq(r.resp.error.details.contentFrames, 15);
+  eq(r.resp.error.details.minimumContentFrames, 185);
+  eq(r.resp.error.details.minimumOverlayFrames, 60);
+  eq(r.resp.error.details.transitionFrames, 30);
+  eq(r.resp.error.details.fixedOverheadFrames, 125);
+  near(r.resp.error.details.minimumContentSeconds, 185 / 30, 1e-12);
+  near(r.resp.error.details.contentSeconds, 0.5, 1e-12);
+  chk(String(r.resp.error.message).includes("No clips were changed"), "message says nothing was changed");
+  deepEq(layoutF(env.target), before, "sequence untouched on CONTENT_TOO_SHORT");
+  deepEq(env.calls.importFiles, [], "assets not even imported");
+  eq(env.transitions.length, 0);
+
+  /* one frame under the minimum is still refused */
+  const envShort = mk(184);
+  const rShort = callHost(envShort, "arrangeSequence", arrangePayload(envShort));
+  eq(rShort.resp.ok, false);
+  eq(rShort.resp.error.code, "CONTENT_TOO_SHORT");
+
+  /* exactly at the minimum (185f) the overlay is exactly 2 transition lengths (60f) and arranging succeeds */
+  const envMin = mk(185);
+  const rMin = callHost(envMin, "arrangeSequence", arrangePayload(envMin));
+  eq(rMin.resp.ok, true, JSON.stringify(rMin.resp));
+  const l = layoutF(envMin.target);
+  deepEq(l.V3, [["FM_CARD_START", 0, 15], ["FM_OVERLAY", 60, 120], ["FM_CARD_END", 165, 215]], "minimum layout");
+  deepEq(l.V4, [["FM_INTRO", 0, 30], ["FM_OUTRO", 185, 215]], "intro/outro at minimum");
+  eq(rMin.resp.data.summary.overlayTicks, F(60));
+  eq(envMin.transitions.length, 6, "all six transitions still fit (overlay head+tail touch at 60f)");
+  /* idempotent at the boundary */
+  const rMin2 = callHost(envMin, "arrangeSequence", arrangePayload(envMin));
+  eq(rMin2.resp.ok, true, JSON.stringify(rMin2.resp));
+  deepEq(layoutF(envMin.target), l, "idempotent at the boundary");
 });
 
 test("arrangeSequence adapts to setOutPoint expressed in seconds", () => {
@@ -1615,8 +1650,8 @@ test("arrangeSequence adapts to setOutPoint expressed in seconds", () => {
   deepEq(layoutF(env.target), standardLayoutF(), "layout with seconds-based setOutPoint");
   eq(findProjectItem(env, env.paths.intro)._srcOut, F(30));
   eq(findProjectItem(env, env.paths.cardStart)._srcOut, F(15));
-  eq(findProjectItem(env, env.paths.cardEnd)._srcOut, F(20));
-  eq(findProjectItem(env, env.paths.overlay)._srcOut, F(235));
+  eq(findProjectItem(env, env.paths.cardEnd)._srcOut, F(50));
+  eq(findProjectItem(env, env.paths.overlay)._srcOut, F(175));
   chk(env.calls.setOutPoint.length >= 12, "helper tried ticks first and then seconds");
 });
 
@@ -1626,7 +1661,7 @@ test("arrangeSequence adapts to setOutPoint that only accepts strings", () => {
   eq(r.resp.ok, true, JSON.stringify(r.resp));
   deepEq(layoutF(env.target), standardLayoutF(), "layout with string-only setOutPoint");
   eq(findProjectItem(env, env.paths.cardStart)._srcOut, F(15));
-  eq(findProjectItem(env, env.paths.overlay)._srcOut, F(235));
+  eq(findProjectItem(env, env.paths.overlay)._srcOut, F(175));
 });
 
 test("arrangeSequence adapts to setOutPoint that only accepts numbers", () => {
@@ -1636,71 +1671,80 @@ test("arrangeSequence adapts to setOutPoint that only accepts numbers", () => {
   deepEq(layoutF(env.target), standardLayoutF(), "layout with number-only setOutPoint");
 });
 
-test("arrangeSequence handles cardStartPath === cardEndPath with the library timing 317/150/90/256 on a long lesson", () => {
+test("arrangeSequence handles cardStartPath === cardEndPath with the library timing (317/510/45/45/180/256+30) on a long lesson", () => {
   /* Panel convention (controller.js arrangeAssets): cardStartPath and cardEndPath are both row.thumbPath.
-     Content: 2s..32s = 60f..960f (900 frames), long enough for intro(317)+cardStart(150)+endCard(90). */
-  const env = makeFixture({ target: { name: "درس طويل", clips: [{ name: "lecture", start: 2, end: 32 }], v2: [{ name: "broll.mp4", start: 2, end: 4 }] } });
-  env.mediaDurations[env.paths.intro] = 317 * F30;
-  env.mediaDurations[env.paths.outro] = 256 * F30;
+     Content: 2s..32s = 60f..960f (900 frames) — above the new 840-frame minimum (780 overhead + 60 overlay). */
+  const mkLong = () => makeFixture({ target: { name: "درس طويل", clips: [{ name: "lecture", start: 2, end: 32 }], v2: [{ name: "broll.mp4", start: 2, end: 4 }] } });
+  const env = mkLong();
+  env.mediaDurations[env.paths.intro] = 317 * F30;  // 317 usable + tail handle is not modelled: natural == requested
+  env.mediaDurations[env.paths.outro] = 286 * F30;  // whole file: 30 head handle + 256 real
   env.mediaDurations[env.paths.overlay] = 3600 * F30;
-  const timing = { introFrames: 317, frontCardFrames: 150, endCardFrames: 90, outroFrames: 256, fps: 30 };
+  env.mediaDurations[env.paths.cardStart] = 1200 * F30; // shared still: long enough to be stretched to 510f and 466f
+  const timing = { introFrames: 317, frontCardFrames: 510, frontGapFrames: 45, endGapFrames: 45, endCardFrames: 180, outroFrames: 256, introSourceInFrames: 0, outroSourceInFrames: 30, fps: 30 };
   const assets = Object.assign(assetsPayload(env), { cardEndPath: env.paths.cardStart });
   eq(assets.cardStartPath, assets.cardEndPath, "both card slots point at the same file");
 
   const r = callHost(env, "arrangeSequence", { sequenceName: env.target.name, subject: "تفسير", assets, timing });
   eq(r.resp.ok, true, JSON.stringify(r.resp));
-  deepEq(r.resp.data.warnings, [], "no warnings (intro/outro natural == requested)");
+  deepEq(r.resp.data.warnings, [], "no warnings (intro/outro natural == requested; shared still is stretched to 510f and 466f)");
 
-  /* S=60, E=960. prefix [60,527]; endCard [870,960]; outro [960,1216]; overlay [527,870] */
+  /* S=60, E=960.
+     V3: cardStart [60,570] -> gap1 45 -> overlay [615,735] (120f) -> gap2 45 -> cardEnd [780,1246]
+     V4: intro [60,377], outro [960,1246] (whole 286f block).
+     Total = 1246f. */
   const expected = {
     V1: [["lecture.mp4", 60, 960]],
     V2: [["broll.mp4", 60, 120]],
-    V3: [["FM_OVERLAY", 527, 870]],
-    V4: [["FM_INTRO", 60, 377], ["FM_CARD_START", 377, 527], ["FM_CARD_END", 870, 960], ["FM_OUTRO", 960, 1216]],
+    V3: [["FM_CARD_START", 60, 570], ["FM_OVERLAY", 615, 735], ["FM_CARD_END", 780, 1246]],
+    V4: [["FM_INTRO", 60, 377], ["FM_OUTRO", 960, 1246]],
     A1: [["lecture_audio.wav", 60, 960]],
     A2: [],
   };
-  deepEq(layoutF(env.target), expected, "317/150/90/256 layout with a shared card still");
+  deepEq(layoutF(env.target), expected, "library timing layout with a shared card still");
   eq(countProjectItems(env, env.paths.cardStart), 1, "the shared card file is imported once");
   eq(countProjectItems(env, env.paths.cardEnd), 0, "the unused card_end.png is never imported");
 
   const s = r.resp.data.summary;
-  near(s.prefixSeconds, 467 / 30, 1e-12, "prefixSeconds");
-  near(s.frontCardStart, 377 / 30, 1e-12, "frontCardStart");
+  near(s.prefixSeconds, 555 / 30, 1e-12, "prefixSeconds = 510 + 45");
+  near(s.frontCardStart, 2.0, 1e-12, "frontCardStart = content start");
   near(s.contentStartSeconds, 2.0, 1e-12, "contentStartSeconds");
   near(s.contentEndSeconds, 32.0, 1e-12, "contentEndSeconds");
-  near(s.endCardStart, 870 / 30, 1e-12, "endCardStart");
-  near(s.outroStart, 32.0, 1e-12, "outroStart");
-  near(s.totalSeconds, 1216 / 30, 1e-12, "totalSeconds");
-  eq(s.prefixTicks, F(467));
+  near(s.endCardStart, 780 / 30, 1e-12, "endCardStart = content end - 180");
+  near(s.outroStart, 32.0, 1e-12, "outroStart = content end");
+  near(s.totalSeconds, 1246 / 30, 1e-12, "totalSeconds");
+  eq(s.prefixTicks, F(555));
   eq(s.contentSpanTicks, F(900));
-  eq(s.totalTicks, F(1216));
-  eq(s.overlayTicks, F(343), "overlay spans after front card .. start of end card");
+  eq(s.totalTicks, F(1246));
+  eq(s.overlayTicks, F(120), "overlay spans S+555 .. E-225");
+  eq(s.endCardTicks, F(466), "end card = 180 lead + 286 outro block");
+  eq(s.minimumContentFrames, 840, "780 overhead + 60 overlay");
   eq(s.contentClipCount, 1);
   eq(s.removedManaged, 0);
   eq(s.movedClips, 0);
   eq(s.introClamped, false);
   eq(s.outroClamped, false);
   eq(env.transitions.length, 6);
-  /* the shared item ends up carrying the end-card out point (90f) after the run */
+  /* the shared item ends up carrying the end-card out point (466f) after the run */
   const shared = findProjectItem(env, env.paths.cardStart);
-  eq(shared._srcOut, F(90), "shared still out point = end card frames after arranging");
+  eq(shared._srcOut, F(466), "shared still out point = end card frames after arranging");
 
-  /* re-arrange is idempotent: FM_CARD_START must get 150f again, FM_CARD_END 90f */
+  /* re-arrange is idempotent: FM_CARD_START must get 510f again, FM_CARD_END 466f */
   const r2 = callHost(env, "arrangeSequence", { sequenceName: env.target.name, subject: "تفسير", assets, timing });
   eq(r2.resp.ok, true, JSON.stringify(r2.resp));
   deepEq(layoutF(env.target), expected, "shared-card layout is idempotent");
   eq(r2.resp.data.summary.removedManaged, 5);
   eq(r2.resp.data.summary.movedClips, 0);
-  eq(findProjectItem(env, env.paths.cardStart)._srcOut, F(90));
+  eq(findProjectItem(env, env.paths.cardStart)._srcOut, F(466));
   eq(countProjectItems(env, env.paths.cardStart), 1, "still only one project item for the shared card");
   eq(env.transitions.length, 12);
 
-  /* the same fixture with distinct card files (endCard 90f on a 150f still) gives the same layout */
-  const env2 = makeFixture({ target: { name: "درس طويل", clips: [{ name: "lecture", start: 2, end: 32 }], v2: [{ name: "broll.mp4", start: 2, end: 4 }] } });
+  /* the same fixture with distinct card files (both stills stretched to 510f / 466f) gives the same layout */
+  const env2 = mkLong();
   env2.mediaDurations[env2.paths.intro] = 317 * F30;
-  env2.mediaDurations[env2.paths.outro] = 256 * F30;
+  env2.mediaDurations[env2.paths.outro] = 286 * F30;
   env2.mediaDurations[env2.paths.overlay] = 3600 * F30;
+  env2.mediaDurations[env2.paths.cardStart] = 1200 * F30;
+  env2.mediaDurations[env2.paths.cardEnd] = 1200 * F30;
   const r3 = callHost(env2, "arrangeSequence", { sequenceName: env2.target.name, subject: "تفسير", assets: assetsPayload(env2), timing });
   eq(r3.resp.ok, true, JSON.stringify(r3.resp));
   deepEq(layoutF(env2.target), expected, "distinct-card layout equals shared-card layout");
@@ -1766,7 +1810,7 @@ test("arrangeSequence fails cleanly with SET_OUTPOINT_FAILED when a source out p
   r = callHost(env, "arrangeSequence", arrangePayload(env));
   eq(r.resp.error.code, "SET_OUTPOINT_FAILED");
   eq(r.resp.error.details.asset, "cardEnd");
-  eq(r.resp.error.details.requestedTicks, F(20));
+  eq(r.resp.error.details.requestedTicks, F(50), "end card still = lead 20f + outro block 30f");
   deepEq(layoutF(env.target), before, "sequence untouched");
 
   /* setOutPoint not supported at all: the intro needs trimming (natural 45f -> 30f) and fails first */
@@ -1784,6 +1828,8 @@ test("arrangeSequence fails cleanly with SET_OUTPOINT_FAILED when a source out p
 
 test("arrangeSequence warns and continues when only the shared overlay out point cannot be set", () => {
   const env = makeFixture({ cfg: { outPointReject: ["overlay.png"] } });
+  /* natural overlay 200f (requested 175f): the un-trimmed clip stays inside the gap before cardEnd */
+  env.mediaDurations[env.paths.overlay] = 200 * F30;
   const r = callHost(env, "arrangeSequence", arrangePayload(env));
   eq(r.resp.ok, true, JSON.stringify(r.resp));
   const codes = warningCodes(r.resp);
@@ -1791,15 +1837,17 @@ test("arrangeSequence warns and continues when only the shared overlay out point
   chk(codes.includes("OVERLAY_DURATION_MISMATCH"), "OVERLAY_DURATION_MISMATCH warning");
   const l = layoutF(env.target);
   deepEq(l.V4, standardLayoutF().V4, "title track exact");
-  eq(l.V3[0][0], "FM_OVERLAY");
-  eq(l.V3[0][1], 105, "overlay still starts after the front card");
-  eq(l.V3[0][2], 705, "overlay keeps its full natural duration (600f) from 105f");
+  const ov = l.V3.find((c) => c[0] === "FM_OVERLAY");
+  chk(!!ov, "overlay placed");
+  eq(ov[1], 120, "overlay still starts after cardStart + gap1");
+  eq(ov[2], 320, "overlay keeps its full natural duration (200f) from 120f");
+  deepEq(l.V3.filter((c) => c[0] === "FM_CARD_END"), [["FM_CARD_END", 340, 390]], "end card placed after the lenient overlay");
   deepEq(l.V1, standardLayoutF().V1, "content exact");
   /* re-arranging still works: the oversized overlay clip is removed as managed */
   const r2 = callHost(env, "arrangeSequence", arrangePayload(env));
   eq(r2.resp.ok, true, JSON.stringify(r2.resp));
   eq(r2.resp.data.summary.removedManaged, 5);
-  eq(layoutF(env.target).V3[0][2], 705);
+  eq(layoutF(env.target).V3.find((c) => c[0] === "FM_OVERLAY")[2], 320);
 });
 
 test("arrangeSequence reports PLACEMENT_FAILED when overwriteClip does nothing or the clip name cannot be set", () => {
@@ -1844,14 +1892,16 @@ test("arrangeSequence reports PLACEMENT_FAILED when the placed clip ends later t
 test("arrangeSequence handles sequences whose timebase is unusable (falls back to timing.fps)", () => {
   const env = makeFixture();
   env.target.timebase = "0";
-  const r = callHost(env, "arrangeSequence", arrangePayload(env, { timing: { introFrames: 15, frontCardFrames: 1, endCardFrames: 1, outroFrames: 15, fps: 15 } }));
+  const r = callHost(env, "arrangeSequence", arrangePayload(env, { timing: { introFrames: 15, frontCardFrames: 1, frontGapFrames: 20, endGapFrames: 20, endCardFrames: 1, outroFrames: 15, fps: 15 } }));
   eq(r.resp.ok, true, JSON.stringify(r.resp));
   const s = r.resp.data.summary;
   near(s.fps, 15, 1e-9, "fps from payload");
   eq(s.frameTicks, Math.round(TICKS / 15));
-  /* content stays at 2s..12s = 60f..360f (30fps frames); at 15fps: intro 15*2=30f, frontCard 1*2=2f, endCard 2f, outro 30f */
+  /* content stays at 2s..12s (60f..360f in 30fps ticks); at 15fps every frame = 2 units of 1/30s:
+     cardStart [60,62] -> gap1 40 -> overlay [102,318] -> gap2 40 -> cardEnd [358,390]; intro [60,90], outro [360,390]. */
   deepEq(layoutF(env.target).V1, [["lecture.mp4", 60, 360]], "content never moved, even with fallback fps");
-  deepEq(layoutF(env.target).V4, [["FM_INTRO", 60, 90], ["FM_CARD_START", 90, 92], ["FM_CARD_END", 358, 360], ["FM_OUTRO", 360, 390]], "title blocks in fallback-fps frames");
+  deepEq(layoutF(env.target).V4, [["FM_INTRO", 60, 90], ["FM_OUTRO", 360, 390]], "intro/outro on V4 in fallback-fps frames");
+  deepEq(layoutF(env.target).V3, [["FM_CARD_START", 60, 62], ["FM_OVERLAY", 102, 318], ["FM_CARD_END", 358, 390]], "card strip on V3 in fallback-fps frames");
   eq(s.transitionFrames, 15, "1 s = 15 frames at 15 fps");
   eq(s.totalTicks, F(390));
 });
@@ -1860,24 +1910,22 @@ test("arrangeSequence uses the sequence timebase (e.g. 25 fps) over timing.fps",
   const env = makeFixture();
   const F25 = TICKS / 25;
   env.target.timebase = String(F25);
-  const r = callHost(env, "arrangeSequence", arrangePayload(env, { timing: { introFrames: 25, frontCardFrames: 10, endCardFrames: 10, outroFrames: 25, fps: 30 } }));
+  const r = callHost(env, "arrangeSequence", arrangePayload(env, { timing: { introFrames: 25, frontCardFrames: 10, frontGapFrames: 10, endGapFrames: 10, endCardFrames: 10, outroFrames: 25, fps: 30 } }));
   eq(r.resp.ok, true, JSON.stringify(r.resp));
   const s = r.resp.data.summary;
   near(s.fps, 25, 1e-9);
   eq(s.frameTicks, F25);
-  near(s.prefixSeconds, 35 / 25, 1e-12, "prefix = (25 + 10) frames at 25 fps");
+  near(s.prefixSeconds, 20 / 25, 1e-12, "prefix = (frontCard 10 + gap1 10) frames at 25 fps");
   /* 2s..12s content untouched; total = 12 s + 25 frames at 25 fps = 325 frames at 25 fps */
   eq(s.totalTicks, Math.round(300 * F25) + Math.round(25 * F25), "total at 25fps");
   eq(s.contentSpanTicks, Math.round(250 * F25), "content span follows the sequence timebase");
   eq(s.transitionFrames, 25, "1 s = 25 frames at 25 fps");
   const l = layoutF(env.target);
   deepEq(l.V1, [["lecture.mp4", 60, 360]], "content untouched");
-  const ov = l.V3[0];
-  eq(ov[0], "FM_OVERLAY");
-  /* overlay starts at S + prefix = 2 s + 1.4 s = 3.4 s = 102 frames(30); ends 12 s - 10 frames(25) = 11.6 s = 348 frames(30) */
-  eq(ov[1], 102, "overlay start = content start + prefix");
-  eq(ov[2], 348, "overlay end = content end - end card");
-  deepEq(l.V4, [["FM_INTRO", 60, 90], ["FM_CARD_START", 90, 102], ["FM_CARD_END", 348, 360], ["FM_OUTRO", 360, 390]], "title blocks at 30fps frames");
+  /* In 1/30-s units: cardStart [60,72]; prefix 20 frames@25 = 24 units -> overlay [84, 336]
+     (336 = 360 - endGap 12 - endCardLead 12); cardEnd [348, 390] (lead 12 + outro block 1s = 30 units). */
+  deepEq(l.V3, [["FM_CARD_START", 60, 72], ["FM_OVERLAY", 84, 336], ["FM_CARD_END", 348, 390]], "card strip at 25fps timing in 1/30-s units");
+  deepEq(l.V4, [["FM_INTRO", 60, 90], ["FM_OUTRO", 360, 390]], "intro/outro only on V4 (25fps frames in 1/30-s units)");
 });
 
 test("arrangeSequence skips arranging the template sequence when the template is unarranged (template stays pristine)", () => {
@@ -1890,12 +1938,13 @@ test("arrangeSequence skips arranging the template sequence when the template is
   seq._vt[0].addClip(new env.TrackItem({ item, name: "c.mp4", startTicks: 0, endTicks: F(300) }));
   const r = callHost(env, "arrangeSequence", { sequenceName: "lesson", subject: "x", assets: assetsPayload(env), timing: TIMING() });
   eq(r.resp.ok, true, JSON.stringify(r.resp));
-  near(r.resp.data.summary.prefixSeconds, 1.5, 1e-12);
+  near(r.resp.data.summary.prefixSeconds, 2.0, 1e-12);
   near(r.resp.data.summary.totalSeconds, 330 / 30, 1e-12, "content 300f + outro 30f");
   const tpl = env.project._sequences.find((s) => s.sequenceID === "tpl-uid-0001");
   eq(tpl._vt[3]._clips.length, 0, "template title track untouched");
   eq(tpl.name, "FAJR_TEMPLATE_30", "template name untouched");
-  eq(seq._vt[3]._clips.length, 4, "clone arranged");
+  eq(seq._vt[3]._clips.length, 2, "clone V4 arranged with intro + outro only");
+  eq(seq._vt[2]._clips.length, 3, "clone V3 arranged with cardStart + overlay + cardEnd");
 });
 
 /* ---------------- exportSequence ---------------- */
@@ -1990,7 +2039,7 @@ test("getSequenceSummary lists tracks and clips with seconds, track and type", (
   eq(d.hasManagedIntro, true);
   eq(d.tracks.length, 6);
   deepEq(d.tracks.map((t) => t.name), ["V1", "V2", "V3", "V4", "A1", "A2"]);
-  deepEq(d.tracks.map((t) => t.clipCount), [1, 1, 1, 4, 1, 0]);
+  deepEq(d.tracks.map((t) => t.clipCount), [1, 1, 3, 2, 1, 0]);
   eq(d.clips.length, 8);
   const intro = d.clips.find((c) => c.name === "FM_INTRO");
   eq(intro.track, "V4");
@@ -2002,8 +2051,8 @@ test("getSequenceSummary lists tracks and clips with seconds, track and type", (
   eq(intro.isManaged, true);
   const ov = d.clips.find((c) => c.name === "FM_OVERLAY");
   eq(ov.track, "V3");
-  near(ov.startSeconds, 105 / 30, 1e-12, "overlay starts after front card");
-  near(ov.endSeconds, 340 / 30, 1e-12, "overlay ends at the start of the end card");
+  near(ov.startSeconds, 120 / 30, 1e-12, "overlay starts after cardStart + gap1");
+  near(ov.endSeconds, 295 / 30, 1e-12, "overlay ends before gap2 + end card");
   const lec = d.clips.find((c) => c.name === "lecture.mp4");
   eq(lec.trackIndex, 0);
   eq(lec.isManaged, false);

@@ -11,8 +11,8 @@ library/
   library.json                  manifest (version, defaults, media, generator, subjects)   6.9 KB
   media/
     intro_outro.mp4             original master, 23.976 fps, 499 frames, 20.81 s        25.54 MB
-    intro/intro.mp4             clean pre-cut intro, 30 fps, 317 frames, 10.57 s         3.24 MB
-    outro/outro.mp4             clean pre-cut outro, 30 fps, 256 frames,  8.53 s         2.49 MB
+    intro/intro.mp4             intro: 317 real + 30 tail handle frames (347 f, 11.57 s)  3.57 MB
+    outro/outro.mp4             outro: 30 head handle + 256 real frames (286 f, 9.53 s)  2.75 MB
   assets/
     overlays/<key>.png          7 transparent overlays (1920x1080)                    46–51 KB each
     logos/<key>.png             7 lesson logos (PNG, ~513–853 x 337)                 119–126 KB each
@@ -57,10 +57,17 @@ All subjects use the same sequence (`library.json` → `defaults`, also repeated
 
 | value | frames @ 30 fps | seconds |
 |---|---|---|
-| `introFrames` | 317 | 10.566667 |
-| `outroFrames` | 256 | 8.533333 |
-| `frontCardFrames` | 150 | 5.0 |
-| `endCardFrames` | 90 | 3.0 |
+| `introFrames` | 317 | 10.566667 | usable intro frames placed at the content start (tail handle unused) |
+| `outroFrames` | 256 | 8.533333 | real outro frames; the placed outro block is `outroFrames + outroSourceInFrames` = 286 |
+| `frontCardFrames` | 510 | 17.0 | **total** start-card length (starts under the intro) |
+| `frontGapFrames` | 45 | 1.5 | content-only gap after the start card before the overlay |
+| `endGapFrames` | 45 | 1.5 | content-only gap after the overlay before the end card |
+| `endCardFrames` | 180 | 6.0 | end-card lead BEFORE the content ends; the outro block (286) is added after it → total 466 |
+
+Approved layout: V4 = intro `[S, S+317]` + outro block `[E, E+286]`; V3 = cardStart
+`[S, S+510]` → 45f gap → overlay `[S+555, E−225]` → 45f gap → cardEnd `[E−180, E+286]`.
+Minimum content = 780 fixed overhead + 60 overlay (two 30f transitions) = **840 frames (28 s)**;
+shorter content is refused with `CONTENT_TOO_SHORT` before any change.
 
 Output format: 1920x1080, 30 fps CFR, H.264 High yuv420p, AAC 48 kHz stereo.
 
@@ -114,23 +121,25 @@ node tools/test-library.mjs
 ## library.json summary
 
 * `version` `1.0.0`, `generatorVersion` `1.0.0`.
-* `defaults` — fps/width/height, the four frame counts, and `introSource` / `outroSource` ranges.
+* `defaults` — fps/width/height, the timing frame counts (`introFrames`, `outroFrames`, `frontCardFrames`, `frontGapFrames`, `endGapFrames`, `endCardFrames`), handle offsets, and `introSource` / `outroSource` ranges.
 * `media.original|intro|outro` — path, source range, usable `frames` (317 / 256), fps,
   duration, codecs, audio, `sizeBytes`, plus handle metadata: `totalFrames` (347 / 286),
   `handleFrames` (30), `handleHeadFrames`/`handleTailFrames`, `sourceInFrames` (0 for intro,
   30 for outro), `fileDurationSec`. The file `intro.mp4` = 317 real frames + 30 cloned tail
   handle frames; `outro.mp4` = 30 cloned head handle frames + 256 real frames. `defaults`
   carries `handleFrames`, `introSourceInFrames: 0`, `outroSourceInFrames: 30`; the panel sends
-  the two offsets to the host so it trims each clip to its usable range while leaving the
-  handles outside the clip in/out for centered Cross Dissolve transitions on the cuts
-  (intro×first card, second card×outro).
+  the two offsets to the host. The host trims the intro to `[0, 317]` (the 30 tail handle
+  frames stay unused) and places the **whole outro block** `[0, 286]` starting at the content
+  end: its 30 head handle frames are the first second of the placed clip and carry the
+  incoming fade-in Cross Dissolve over the end card underneath. The end card starts 180 frames
+  before the content ends and stretches under the whole outro to `E + 286`.
 * `generator` — `name`, `version`, `source` (hub path), `vendor`, `api`, `assetsBase`,
   `fonts[]`, `plates{}` (6 keys, no usul), `baseImage`, `output` (1920x1080 `image/png`).
 * `hubData` — `path`, `generatedAt`, `counts` (days 325, active_days 247, lessons 748, sermons 62, fatwas 160).
 * `exportPreset` — `{ "path": "library/presets/default.epr", "status": "ready" }`. The `.epr` is
   bundled by `tools/build-templates.py`; `build-library.mjs` never creates or overwrites it.
 * `subjects[]` — 7 entries: `subjectKey`, `generatorSubjectKey`, `sequenceLabel`, `hubName`,
-  `book`, `overlay`, `logo`, `baseThumb` (or `null`), `intro`, `outro`, and the four frame counts.
+  `book`, `overlay`, `logo`, `baseThumb` (or `null`), `intro`, `outro`, and the six timing frame counts.
 
 Paths in `library.json` are project-root-relative with forward slashes.
 
@@ -193,4 +202,4 @@ all 7 subjects mapped, every referenced asset present and binary-valid (PNG/WebP
 no forbidden files and total size < 80 MB, vendor is a classic script equal to the Hub
 transform, pure exports (`SUBJECTS` length 7, `filenameFor` samples), `generator.js` compiles
 and exposes the namespace and validation errors, generator fonts/plates/bg exist, and (when
-`ffprobe` is installed) intro/outro are 317 / 256 frames, 30 fps, 1920x1080, H.264/AAC 48 kHz.
+`ffprobe` is installed) intro/outro files are 347 / 286 frames (317 / 256 usable + 30 handle frames each), 30 fps, 1920x1080, H.264/AAC 48 kHz.

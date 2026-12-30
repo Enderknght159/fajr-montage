@@ -19,11 +19,17 @@ const WIDTH = 1920;
 const HEIGHT = 1080;
 const INTRO_FRAMES = 317;
 const OUTRO_FRAMES = 256;
-const FRONT_CARD_FRAMES = 150;
-const END_CARD_FRAMES = 90;
-// Handle frames baked into intro.mp4 (cloned tail) and outro.mp4 (cloned head) so Premiere can
-// center a 1 s Cross Dissolve on the cut: intro*cardStart needs outgoing intro tail frames,
-// cardEnd*outro needs incoming outro head frames. They are never part of the visible clip.
+// Approved timeline shape (frames @ 30 fps, tidy round values):
+//   V3: cardStart [S, S+510] | gap 45 | overlay [S+555, E-225] | gap 45 | cardEnd [E-180, E+286]
+//   V4: intro [S, S+317] ... outro [E, E+286]  (whole outro block: 30 head handle + 256 real frames)
+// frontCardFrames = TOTAL start-card length (it starts under the intro).
+// endCardFrames  = end-card lead BEFORE the content ends; the whole outro block is added after it.
+const FRONT_CARD_FRAMES = 510;
+const FRONT_GAP_FRAMES = 45;
+const END_GAP_FRAMES = 45;
+const END_CARD_FRAMES = 180;
+// Handle frames baked into intro.mp4 (cloned tail; unused by the current layout) and outro.mp4
+// (cloned head; its first 30 frames carry the incoming fade-in Cross Dissolve over the end card).
 const HANDLE_FRAMES = 30;
 
 // Source ranges inside intro_outro.mp4, taken from the sample Premiere project
@@ -320,6 +326,8 @@ export function buildLibrary({ assets = DEFAULT_ASSETS, hub = DEFAULT_HUB, force
       introFrames: INTRO_FRAMES,
       outroFrames: OUTRO_FRAMES,
       frontCardFrames: FRONT_CARD_FRAMES,
+      frontGapFrames: FRONT_GAP_FRAMES,
+      endGapFrames: END_GAP_FRAMES,
       endCardFrames: END_CARD_FRAMES,
     };
   });
@@ -333,12 +341,14 @@ export function buildLibrary({ assets = DEFAULT_ASSETS, hub = DEFAULT_HUB, force
       introFrames: INTRO_FRAMES,
       outroFrames: OUTRO_FRAMES,
       frontCardFrames: FRONT_CARD_FRAMES,
+      frontGapFrames: FRONT_GAP_FRAMES,
+      endGapFrames: END_GAP_FRAMES,
       endCardFrames: END_CARD_FRAMES,
       introSource: { inSec: Number(INTRO_SOURCE_IN_SEC.toFixed(6)), outSec: Number(INTRO_SOURCE_OUT_SEC.toFixed(6)) },
       outroSource: { inSec: Number(OUTRO_SOURCE_IN_SEC.toFixed(6)), outSec: Number(OUTRO_SOURCE_OUT_SEC.toFixed(6)) },
-      // Handle frames baked into the split media (cloned frames, never part of the visible clip):
-      // the host trims intro from frame 0 and outro from outward pre-roll frame 30 so Premiere can
-      // center a 1 s Cross Dissolve on the intro*cardStart and cardEnd*outro cuts.
+      // Handle frames baked into the split media: intro.mp4 = 317 real + 30 tail (tail unused);
+      // outro.mp4 = 30 cloned head + 256 real. The host places the WHOLE outro block (256+30=286):
+      // its head handle is the incoming fade-in Cross Dissolve over the end card underneath.
       handleFrames: HANDLE_FRAMES,
       introSourceInFrames: 0,
       outroSourceInFrames: HANDLE_FRAMES,

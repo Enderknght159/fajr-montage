@@ -130,13 +130,18 @@ Payload:
 {
   "sequenceName": "...", "subject": "...",
   "assets": { "introPath": "...", "outroPath": "...", "overlayPath": "...", "cardStartPath": "...", "cardEndPath": "..." },
-  "timing": { "introFrames": 317, "frontCardFrames": 150, "endCardFrames": 90, "outroFrames": 256,
+  "timing": { "introFrames": 317, "frontCardFrames": 510, "frontGapFrames": 45, "endGapFrames": 45,
+              "endCardFrames": 180, "outroFrames": 256,
               "introSourceInFrames": 0, "outroSourceInFrames": 30, "fps": 30, "transitionFrames": 30 },
   "contentTrack": 0, "titleTrack": 3, "overlayTrack": 2,
   "bins": { "assets": "Fajr Montage Assets", "clips": "Fajr Montage", "templates": "Fajr Montage Templates" }
 }
 ```
 
+`frontCardFrames` = full length of `FM_CARD_START` (it starts at S, underneath the intro);
+`frontGapFrames` / `endGapFrames` = content-only gaps between the start card, the overlay and
+the end card; `endCardFrames` = lead of `FM_CARD_END` before the content ends; the whole outro
+block (`outroFrames + outroSourceInFrames`) extends the end card after E.
 `transitionFrames` is optional (default `round(fps * 1.0)` = 30 frames at 30 fps = 1 s;
 `0` disables transitions).
 
@@ -145,28 +150,33 @@ contentEndSeconds, totalSeconds, frontCardStart, endCardStart, outroStart, intro
 overlayStartSeconds, contentClipCount, removedManaged, movedClips (always 0), transitionFrames,
 transitions: [ { label, tag, trackIndex, atEnd, frames, applied, error? } ], layoutMode
 ("overlay-content"), fps, frameTicks, prefixTicks, contentSpanTicks, totalTicks, overlayTicks,
-introTicks, frontCardTicks, endCardTicks, outroTicks, oldPrefixTicks, deltaTicks (0),
-endCardClamped, introClamped, outroClamped }, warnings: [ { code, message, details? } ] }`.
+introTicks, frontCardTicks, frontGapTicks, endGapTicks, endCardLeadTicks, endCardTicks,
+outroTicks, outroHandleTicks, minimumContentFrames, oldPrefixTicks, deltaTicks (0),
+introClamped, outroClamped }, warnings: [ { code, message, details? } ] }`.
 
-#### Layout (overlay-content) and managed clip tags
+#### Layout (overlay-content, approved timeline) and managed clip tags
 Content is **never moved**: the recording keeps its position `[S, E]` on the content track.
-The title blocks sit on top of it. A clip is *managed* when its `TrackItem.name` is exactly one
-of these tags, or starts with the tag followed by one of the separators `space | - :`. The host
-always names managed clips with the bare tag:
+V4 carries only the intro and the outro; V3 carries the whole start card → overlay → end card
+strip. A clip is *managed* when its `TrackItem.name` is exactly one of these tags, or starts
+with the tag followed by one of the separators `space | - :`. The host always names managed
+clips with the bare tag:
 
 | Tag | Track (default) | Track name | Position (ticks) |
 | --- | --- | --- | --- |
 | `FM_INTRO` | title | V4 (index 3) | `S .. S + introTicks` |
-| `FM_CARD_START` | title | V4 (index 3) | `S + introTicks .. S + prefixTicks` |
-| `FM_CARD_END` | title | V4 (index 3) | `E - endCardTicks .. E` (ends with the content) |
-| `FM_OUTRO` | title | V4 (index 3) | `outroStart .. totalTicks` (after the content, alone) |
-| `FM_OVERLAY` | overlay | V3 (index 2) | `S + prefixTicks .. E - endCardTicks` |
+| `FM_OUTRO` | title | V4 (index 3) | `E .. E + outroBlockTicks` — the **whole** outro block (head handle + real frames), starting at the content end |
+| `FM_CARD_START` | overlay | V3 (index 2) | `S .. S + frontCardTicks` (under the intro; stays visible after the intro ends) |
+| `FM_OVERLAY` | overlay | V3 (index 2) | `S + frontCardTicks + frontGapTicks .. E - endCardFrames - endGapTicks` (auto-stretched) |
+| `FM_CARD_END` | overlay | V3 (index 2) | `E - endCardFrames .. E + outroBlockTicks` (lead before E + under the whole outro) |
 
-`prefix = intro + frontCard` (the composite cover over the start of the content);
-`outroStart = max(E, endCardStart + endCardTicks)`; `total = outroStart + outro`.
-Zero-frame blocks are not placed. If the content is shorter than the title prefix plus the end
-card, `endCardStart` is clamped to `S + prefixTicks` (`END_CARD_CLAMPED`); if the overlay span
-(`endCardStart - (S + prefixTicks)`) is `<= 0`, no overlay is placed (`OVERLAY_SKIPPED`).
+`prefix = frontCardTicks + frontGapTicks`; `overlayTicks = (E - S) - (frontCard + frontGap +
+endGap + endCardLead)`; `endCardTicks = endCardLead + outroBlockTicks`; `total = E + outroBlockTicks`.
+With the library defaults (510 / 45 / 45 / 180 and outro 256 + 30 = 286) the fixed overhead is
+780 frames and the overlay needs at least `2 * transitionFrames` (60 frames) so its head and tail
+transitions never overlap → the content must span at least **840 frames (28.00 s)**.
+Shorter content is refused **before any mutation** with `CONTENT_TOO_SHORT` (details include
+`contentFrames`, `minimumContentFrames`, `overlayFrames`, `fixedOverheadFrames`, seconds and the
+timing fields); the panel shows an Arabic message. Zero-frame blocks are not placed.
 
 #### Algorithm (idempotent, preserves manual edits and effects)
 All layout math is integer ticks (`Time` base 254016000000 ticks/s). `frameTicks` =
@@ -180,8 +190,11 @@ All layout math is integer ticks (`Time` base 254016000000 ticks/s). `frameTicks
 2. **Scan** every video and audio track: managed clips, non-managed clips on the content track
    (S = min start, E = max end), and non-managed clips on the title/overlay tracks
    (`TRACK_OCCUPIED`, nothing removed in that case). No content clips on the content track →
-   `EMPTY_CONTENT`. `oldPrefixTicks` (legacy diagnostic) = summed duration of the managed
-   `FM_INTRO` / `FM_CARD_START` found on the title track; it is no longer used for shifting.
+   `EMPTY_CONTENT`. `CONTENT_TOO_SHORT` is thrown here when `E - S` is below
+   `frontCard + frontGap + endGap + endCardLead + 2 * transitionFrames`, so the sequence is still
+   untouched. `oldPrefixTicks` (legacy diagnostic) = summed duration of the managed
+   `FM_INTRO` / `FM_CARD_START` found on the title track (now only `FM_INTRO`, normally 0 after a
+   layout); it is no longer used for shifting.
 3. **Assets** (`assets.introPath … cardEndPath`): existing project items are reused by
    normalised, case-insensitive media path. Otherwise `getOrImportMedia` tries, in order:
    (a) `project.importFiles([path], true, assetsBin, false)` into `bins.assets`; (b) the same
@@ -192,19 +205,19 @@ All layout math is integer ticks (`Time` base 254016000000 ticks/s). `frameTicks
    `import-failed` | `import-exception` | `imported-item-not-found`, `details.attempts[]`,
    `details.lastReturn`, `details.message`; the panel message names the reason.
 4. **Prepare source in/out points** (project panel only, sequence still untouched):
-   - stills (`cardStart`, `cardEnd`): `clearIn/OutPoint` to read the natural duration; if longer
-     than requested: `setInPoint(0, 4)` then `setOutPoint` to the requested ticks; failure →
-     `SET_OUTPOINT_FAILED` (sequence untouched). The same call is re-applied immediately before
-     each card is placed because the panel passes the **same still file** for `cardStartPath`
-     and `cardEndPath` (one shared project item).
-   - `intro` / `outro` clips: natural duration read; `introSourceInFrames` /
-     `outroSourceInFrames` (default 0) give the pre-roll offset of the first usable frame.
-     The source is trimmed to `[baseIn, baseIn + requested]` so leftover frames stay outside the
-     clip's in/out as transition handles: `intro.mp4` has 30 cloned tail frames (baseIn 0,
-     OutPoint 317 of 347) and `outro.mp4` has 30 cloned head frames (baseIn 30, OutPoint 286 of
-     286). Setting a non-zero in point uses the same unit-adaptive helper as `setOutPoint`
-     (`SET_INPOINT_FAILED` on failure, before anything is mutated). Shorter than requested →
-     clamped to `floor(available / frameTicks) * frameTicks` with `INTRO_CLAMPED` /
+   - stills (`cardStart`, `cardEnd`): always `setInPoint(0, 4)` then `setOutPoint` to the requested
+     ticks (stills can be stretched beyond the default still length; `cardStart` needs 510 frames
+     and `cardEnd` 466 frames); failure → `SET_OUTPOINT_FAILED` (sequence untouched). The same
+     call is re-applied immediately before each card is placed because the panel passes the
+     **same still file** for `cardStartPath` and `cardEndPath` (one shared project item).
+   - `intro` clip: source trimmed to `[introSourceInFrames, + introFrames]` → `intro.mp4`
+     uses InPoint 0, OutPoint 317 of its 347 frames (the 30 cloned tail frames stay unused
+     outside the clip). `outro` clip: the **whole block** `[0, outroFrames +
+     outroSourceInFrames]` is placed (286 of 286 frames: 30 cloned head handle + 256 real): the
+     head handle is part of the clip and carries the incoming fade-in Cross Dissolve over the end
+     card underneath. Setting a non-zero intro in point uses the same unit-adaptive helper as
+     `setOutPoint` (`SET_INPOINT_FAILED` on failure, before anything is mutated). Shorter than
+     requested → clamped to `floor(available / frameTicks) * frameTicks` with `INTRO_CLAMPED` /
      `OUTRO_CLAMPED`; equal with baseIn 0 → in/out cleared.
    - `setOutPoint(seconds, mediaType)` unit quirks are handled by trying ticks as Number, ticks
      as String, seconds as Number and seconds with mediaType 1, verifying `getOutPoint()`.
@@ -225,20 +238,18 @@ All layout math is integer ticks (`Time` base 254016000000 ticks/s). `frameTicks
    (`app.enableQE()`, `qe.project.getVideoTransitionByName("Cross Dissolve")`,
    `qeSeq.getVideoTrackAt(index)`, matching the QE clip by DOM start ticks,
    `qClip.addTransition(transition, atEnd, String(frames), "0", 0.5, true, true)`):
-   - `FM_CARD_START` **head** (intro × cardStart: attached between the two adjacent clips) and
-     **tail** (cardStart × gap),
-   - `FM_OVERLAY` head (gap × overlay) and tail (overlay × gap),
-   - `FM_CARD_END` head (gap × endCard) and tail (endCard × outro cut; only when an outro exists).
-   Nothing is added on `FM_INTRO` (head or tail) or on `FM_OUTRO` (head or tail): no transition
-   before the intro and none after the outro. The intro*cardStart and cardEnd*outro cuts are
-   added on the **incoming** clip's head (`FM_CARD_START` / via `FM_CARD_END` tail for the
-   outro cut) and rely on media handles on both sides of the cut so Premiere centers the
-   dissolve across the cut (intro tail handle: 30 cloned frames; outro head handle: 30 cloned
-   frames with `outroSourceInFrames = 30`). Without outgoing intro tail handles Premiere
-   squeezed the intro*card transition before the cut (fade to lower track); without incoming
-   outro head handles the cardEnd*outro transition sat after the cut. The handles make both
-   cuts genuine clip-to-clip dissolves instead of fades to/from the layer below.
-   Each spot is conditional on the participating blocks existing and `transitionFrames > 0`.
+   - `FM_INTRO` **tail** (V4, `intro-out`: fades the intro out over the start card beneath),
+   - `FM_CARD_START` **tail** (V3, `cardStart-out`: fades the start card to the content),
+   - `FM_OVERLAY` **head** (`overlay-in`) and **tail** (`overlay-out`) on V3,
+   - `FM_CARD_END` **head** (V3, `cardEnd-in`: fades the end card in over the content),
+   - `FM_OUTRO` **head** (V4, `outro-in`: fades the outro in over the end card beneath).
+   Nothing is added on the head of `FM_INTRO`/`FM_CARD_START`, on the tail of `FM_CARD_END`/
+   `FM_OUTRO`, or on the content. These are **one-sided** Cross Dissolves (the Dom clip has only
+   an outgoing or only an incoming side because the opposite layer lives on the other track or
+   across a gap), matching the approved timeline: tail transitions span `[clipEnd - frames,
+   clipEnd]` (XML Alignment = +duration), head transitions span `[clipStart, clipStart + frames]`
+   (Alignment = 0). Each spot is conditional on the participating blocks existing and
+   `transitionFrames > 0`.
    Missing QE/transition → warning `TRANSITIONS_UNAVAILABLE` / `TRANSITION_UNAVAILABLE`; an
    `addTransition` failure → warning `TRANSITION_FAILED`; every spot is reported in
    `summary.transitions[]`. Transition failures never abort the layout.
@@ -270,13 +281,13 @@ isManaged, nodeId } ], tracks: [ { name, trackType, trackIndex, clipCount, track
 `INVALID_TICKS`, `INVALID_TRACKS`, `INVALID_TIMING`, `SEQUENCE_NOT_FOUND`, `TEMPLATE_NOT_FOUND`,
 `TEMPLATE_IMPORT_FAILED`, `TEMPLATE_IMPORT_AMBIGUOUS`, `TEMPLATE_AMBIGUOUS`,
 `NAME_CONFLICT_TEMPLATE`, `UNSUPPORTED_CREATE`, `RENAME_FAILED`, `BIN_FAILED`,
-`UNSUPPORTED_OVERWRITE`, `UNSUPPORTED_MOVE`, `EMPTY_CONTENT`, `TRACK_OCCUPIED`, `SCAN_FAILED`,
-`ASSET_MISSING`, `ASSET_IMPORT_FAILED`, `SET_INPOINT_FAILED`, `SET_OUTPOINT_FAILED`, `MEDIA_TOO_SHORT`,
-`REMOVE_FAILED`, `MOVE_FAILED`, `PLACEMENT_FAILED`, `PLACEMENT_VERIFICATION_FAILED`,
-`UNSUPPORTED_EXPORT`, `PRESET_NOT_FOUND`, `OUTPUT_DIR_MISSING`, `EXPORT_FAILED`,
-`EXPORT_NO_OUTPUT`, `INTERNAL`. Warnings: `INTRO_CLAMPED`, `OUTRO_CLAMPED`,
-`INTRO_DURATION_UNKNOWN`, `OUTRO_DURATION_UNKNOWN`, `OVERLAY_OUTPOINT_NOT_SET`,
-`OVERLAY_DURATION_MISMATCH`, `OVERLAY_POSITION_OFF`, `OVERLAY_SKIPPED`, `BIN_MOVE_FAILED`,
+`UNSUPPORTED_OVERWRITE`, `UNSUPPORTED_MOVE` (legacy comment only), `EMPTY_CONTENT`,
+`CONTENT_TOO_SHORT`, `TRACK_OCCUPIED`, `SCAN_FAILED`, `ASSET_MISSING`, `ASSET_IMPORT_FAILED`,
+`SET_INPOINT_FAILED`, `SET_OUTPOINT_FAILED`, `MEDIA_TOO_SHORT`, `REMOVE_FAILED`, `MOVE_FAILED`,
+`PLACEMENT_FAILED`, `PLACEMENT_VERIFICATION_FAILED`, `UNSUPPORTED_EXPORT`, `PRESET_NOT_FOUND`,
+`OUTPUT_DIR_MISSING`, `EXPORT_FAILED`, `EXPORT_NO_OUTPUT`, `INTERNAL`. Warnings:
+`INTRO_CLAMPED`, `OUTRO_CLAMPED`, `INTRO_DURATION_UNKNOWN`, `OUTRO_DURATION_UNKNOWN`,
+`OVERLAY_OUTPOINT_NOT_SET`, `OVERLAY_DURATION_MISMATCH`, `OVERLAY_POSITION_OFF`, `BIN_MOVE_FAILED`,
 `TEMPLATE_BIN_MOVE_FAILED`, `TEMPLATE_NAME_MISMATCH`, `REMOVE_EXCEPTION`.
 
 ## Open risks / limitations (verify live)
@@ -323,14 +334,17 @@ project), open the CEP panel with "Enable Node" and the host request dir
    `TEMPLATE_IMPORT_FAILED.details.attempts` and try `importFiles`.
 4. **Clone**: new sequence in bin `Fajr Montage`, renamed to the requested (Arabic) name, opened
    in the timeline; template still pristine. If `clone()` misbehaves, check `method`.
-5. **Move semantics**: in the new sequence put one clip on V1, one on V2, one audio on A1, then
-   call `arrangeSequence` and compare the returned summary and the timeline positions with the
-   expected layout. Re-run `arrangeSequence` twice → identical positions, `removedManaged:5`,
-   `movedClips` > 0. Verify audio stayed in sync with linked video (not double-shifted) and that
+5. **Layout**: in the new sequence put the recording on V1 (at least 28 s), one clip on V2, one
+   audio on A1, then call `arrangeSequence` and compare the summary/timeline with the expected
+   layout: V4 = `FM_INTRO` (317f from the content start) + `FM_OUTRO` (286f from the content end);
+   V3 = `FM_CARD_START` (510f from the content start) → 45f gap → `FM_OVERLAY` (stretched to
+   `E − 225f`) → 45f gap → `FM_CARD_END` (from `E − 180f` to `E + 286f`). Re-run `arrangeSequence`
+   → identical positions, `removedManaged:5`, `movedClips:0`. Verify audio stayed in sync and
    clip effects/markers on user clips survived.
-6. **overwriteClip**: confirm `FM_INTRO` / `FM_CARD_START` / `FM_CARD_END` / `FM_OUTRO` sit on
-   V4 at the exact frames, `FM_OVERLAY` on V3 from prefix to total − 1 frame; no "start-mismatch"
-   / "end-mismatch" errors. Check whether `overwriteClip` uses ticks (expected) on v22 vs v25.
+6. **overwriteClip**: confirm those exact frames on V4/V3 and the six Cross Dissolves at the
+   clip edges (intro tail, cardStart tail, overlay head+tail, cardEnd head, outro head), each
+   30f, one-sided; no "start-mismatch"/"end-mismatch" errors. Check whether `overwriteClip` uses
+   ticks (expected) on v22 vs v25.
 7. **setOutPoint units**: after arranging, open the card PNG project items: source out point must
    equal the requested frames (not the default still length). Check `FajrHost` warnings; on a
    build where ticks fail you should still get the exact layout (seconds fallback). Check the
@@ -342,7 +356,8 @@ project), open the CEP panel with "Enable Node" and the host request dir
    outro position, `contentClipCount` updated. Delete `FM_OVERLAY` (or `FM_INTRO`) in the
    timeline and re-run → layout restored.
 10. **Failures**: rename a content clip out of V1 so V1 is empty → `EMPTY_CONTENT`; pass a missing
-    asset path → `ASSET_MISSING`; tiny content (span < 0) → overlay warning.
+    asset path → `ASSET_MISSING`; content shorter than 28 s (840f at 30 fps) → `CONTENT_TOO_SHORT`
+    before anything is changed (panel shows an Arabic message).
 11. **Export**: `exportSequence` with an `.epr` preset and an ASCII output path → returns after
     the encode, `outputPath` exists and plays; `workAreaType` 0/1/2 honoured; then move the file
     to the Arabic final name from Node.
