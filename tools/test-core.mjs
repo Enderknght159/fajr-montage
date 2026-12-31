@@ -464,10 +464,12 @@ test('controller: naming, rows, statuses and dates from the bundled hub snapshot
   assert.equal(tafsir.manual, false);
   assert.equal(tafsir.subjectLabel, 'التفسير');
   assert.equal(tafsir.error, '');
+  assert.equal(tafsir.bookTitle, 'كتاب تفسير آيات الأحكام');
   assert.equal(seqOf(s.rows, 'hadith', 198).sequenceName, '20261213 حديث 198');
   assert.equal(seqOf(s.rows, 'hadith', 198).subjectLabel, 'الحديث');
   assert.equal(seqOf(s.rows, 'fikh', 148).sequenceName, '20261213 فقه 148');
   assert.equal(seqOf(s.rows, 'fikh', 148).thumbFilename, 'الفقه_13-12-2026.png');
+  assert.equal(seqOf(s.rows, 'fikh', 148).bookTitle, 'كتاب فتح المعين بشرح قرة العين');
 
   // 2026-11-29 lessons carry topic + reciter
   s = await ctrl.setDate('2026-11-29');
@@ -483,6 +485,24 @@ test('controller: naming, rows, statuses and dates from the bundled hub snapshot
   assert.equal(seqOf(s.rows, 'fikh', 156).key, '2026-12-31|fikh|156|a');
   assert.equal(seqOf(s.rows, 'sufi', 51).sequenceName, '20261231 تصوف 51');
   assert.equal(seqOf(s.rows, 'nahw', 26).sequenceName, '20261231 نحو 26');
+  assert.equal(seqOf(s.rows, 'fikh', 156).bookTitle, 'كتاب فتح المعين بشرح قرة العين');
+  assert.equal(seqOf(s.rows, 'sufi', 51).bookTitle, 'كتاب التعرف لمذهب أهل التصوف');
+  assert.equal(seqOf(s.rows, 'nahw', 26).bookTitle, 'كتاب قواعد اللغة العربية');
+
+  // books follow the control-sheet periods (first/second nahw book around the switch)
+  s = await ctrl.setDate('2026-06-04');
+  assert.equal(seqOf(s.rows, 'nahw', 25).bookTitle, 'كتاب الإعراب عن قواعد الإعراب');
+  s = await ctrl.setDate('2026-06-11');
+  assert.equal(seqOf(s.rows, 'nahw', 1).bookTitle, 'كتاب قواعد اللغة العربية');
+  // term ends 2026-08-17, usul starts 2026-08-19 (same sheet column, numbering restarts)
+  s = await ctrl.setDate('2026-08-17');
+  const term70 = s.rows.find((r) => r.subjectKey === 'term' && r.lessonNo === 70);
+  assert.ok(term70);
+  assert.equal(term70.bookTitle, 'كتاب نزهة النظر في شرح نخبة الفكر');
+  s = await ctrl.setDate('2026-08-19');
+  const usul1 = s.rows.find((r) => r.subjectKey === 'usul' && r.lessonNo === 1);
+  assert.ok(usul1);
+  assert.equal(usul1.bookTitle, 'كتاب سلم الوصول إلى علم الأصول');
 
   // 2027-01-10: scheduled day in the snapshot with no lessons (future placeholder)
   s = await ctrl.setDate('2027-01-10');
@@ -495,6 +515,32 @@ test('controller: naming, rows, statuses and dates from the bundled hub snapshot
   }
   assert.equal(ctrl.getSnapshot().date, '2027-01-10');
   assert.equal((await ctrl.setDate('2024-02-29')).dateCompact, '20240229');
+});
+
+test('controller: book falls back to subjects[].books by date when lesson.book is absent', async () => {
+  // Older hub cache shape: lessons carry no book; book periods live on the subject.
+  const data = clone(SNAPSHOT_DATA);
+  for (const s of data.subjects) {
+    if (s.key === 'nahw') {
+      s.books = [
+        { from: '2025-10-16', to: '2026-06-04', name: 'كتاب الإعراب عن قواعد الإعراب', status: 'مكتمل', order: 1 },
+        { from: '2026-06-11', to: null, name: 'كتاب قواعد اللغة العربية', status: 'مستمر', order: 2 }
+      ];
+    }
+  }
+  for (const d of data.days) {
+    for (const l of d.lessons) {
+      if (l.subject === 'nahw') { delete l.book; delete l.bookTitle; }
+    }
+  }
+  const appData = tmpDir('book-fallback');
+  useCep(appData, { libraryDir: path.join(ROOT, 'library') });
+  const ctrl = createController(makeSandbox({ fetchJson: onlineFetch(data) }));
+  await ctrl.init();
+  let s = await ctrl.setDate('2026-06-04');
+  assert.equal(seqOf(s.rows, 'nahw', 25).bookTitle, 'كتاب الإعراب عن قواعد الإعراب');
+  s = await ctrl.setDate('2026-06-11');
+  assert.equal(seqOf(s.rows, 'nahw', 1).bookTitle, 'كتاب قواعد اللغة العربية');
 });
 
 /* ------------------------------ manual ------------------------------- */

@@ -479,6 +479,22 @@
       };
     }
 
+    // Fallback for hub data that lacks lesson.book: resolve the control-sheet
+    // book period (subjects[].books = [{ from, to, name }]) by subject and date.
+    function bookForDate(subjectKey, dateISO) {
+      var subs = state.data && Array.isArray(state.data.subjects) ? state.data.subjects : [];
+      for (var i = 0; i < subs.length; i++) {
+        var s = subs[i];
+        if (!s || s.key !== subjectKey || !Array.isArray(s.books)) continue;
+        for (var j = 0; j < s.books.length; j++) {
+          var b = s.books[j];
+          if (!b || !b.name || !b.from) continue;
+          if (dateISO >= b.from && (!b.to || dateISO <= b.to)) return String(b.name);
+        }
+      }
+      return '';
+    }
+
     function subjectOrder(subjectKey) {
       var lib = state.library;
       if (lib && Array.isArray(lib.subjects)) {
@@ -773,7 +789,7 @@
           key: date + '|' + subjectKey + '|' + no + '|a',
           date: date, subjectKey: subjectKey, lessonNo: no,
           title: cleanText(firstValue(l.topic, l.title, '')),
-          bookTitle: cleanText(firstValue(l.book, l.bookTitle, '')),
+          bookTitle: cleanText(firstValue(l.book, l.bookTitle, bookForDate(subjectKey, date), '')),
           reciter: cleanText(l.reciter || ''),
           manual: false
         }));
