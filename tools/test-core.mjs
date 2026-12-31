@@ -477,16 +477,23 @@ test('controller: naming, rows, statuses and dates from the bundled hub snapshot
   assert.equal(t191.reciter, 'الشيخ بلال أسامة الرفاعي');
   assert.equal(t191.sequenceName, '20261129 تفسير 191');
 
-  // 2026-12-30: empty day (hub ends 2026-12-13)
-  s = await ctrl.setDate('2026-12-30');
-  assert.equal(s.dateCompact, '20261230');
+  // 2026-12-31 is the latest lesson day in the refreshed hub sheet
+  s = await ctrl.setDate('2026-12-31');
+  assert.equal(s.rows.length, 3);
+  assert.equal(seqOf(s.rows, 'fikh', 156).key, '2026-12-31|fikh|156|a');
+  assert.equal(seqOf(s.rows, 'sufi', 51).sequenceName, '20261231 تصوف 51');
+  assert.equal(seqOf(s.rows, 'nahw', 26).sequenceName, '20261231 نحو 26');
+
+  // 2027-01-10: scheduled day in the snapshot with no lessons (future placeholder)
+  s = await ctrl.setDate('2027-01-10');
+  assert.equal(s.dateCompact, '20270110');
   assert.deepEqual(s.rows, []);
 
   // invalid dates are rejected and leave the date untouched
   for (const bad of ['2026-02-30', '2026-13-01', '2026-00-10', '30-12-2026', '', 'abc', null, '2026-1-5']) {
     await assert.rejects(() => ctrl.setDate(bad), /صيغة التاريخ/);
   }
-  assert.equal(ctrl.getSnapshot().date, '2026-12-30');
+  assert.equal(ctrl.getSnapshot().date, '2027-01-10');
   assert.equal((await ctrl.setDate('2024-02-29')).dateCompact, '20240229');
 });
 
@@ -497,31 +504,31 @@ test('controller: manual lessons — add, dedupe, persist across instances, remo
   useCep(appData);
   const ctrl = createController(makeSandbox());
   await ctrl.init();
-  await ctrl.setDate('2026-12-30');
+  await ctrl.setDate('2027-01-10');
   assert.equal(ctrl.getSnapshot().rows.length, 0);
 
   let s = await ctrl.addManualLesson({ subjectKey: 'tafsir', lessonNo: '0180', title: '  درس   تجريبي ', bookTitle: 'كتاب' });
   assert.equal(s.rows.length, 1);
   const row = s.rows[0];
-  assert.equal(row.key, '2026-12-30|tafsir|180|m');
-  assert.equal(row.sequenceName, '20261230 تفسير 180');
+  assert.equal(row.key, '2027-01-10|tafsir|180|m');
+  assert.equal(row.sequenceName, '20270110 تفسير 180');
   assert.equal(row.lessonNo, 180);
   assert.equal(row.title, 'درس تجريبي');
   assert.equal(row.bookTitle, 'كتاب');
   assert.equal(row.manual, true);
   assert.equal(row.status, 'new');
-  assert.equal(row.thumbFilename, 'التفسير_30-12-2026.png');
+  assert.equal(row.thumbFilename, 'التفسير_10-1-2027.png');
   assert.equal(row.exportPath, '');
 
   const saved = JSON.parse(fs.readFileSync(path.join(appData, 'config.json'), 'utf8'));
   assert.equal(saved.schema, 1);
-  assert.deepEqual(saved.manualLessons['2026-12-30'], [{ subjectKey: 'tafsir', lessonNo: 180, title: 'درس تجريبي', bookTitle: 'كتاب' }]);
+  assert.deepEqual(saved.manualLessons['2027-01-10'], [{ subjectKey: 'tafsir', lessonNo: 180, title: 'درس تجريبي', bookTitle: 'كتاب' }]);
 
   // Arabic-Indic digits are accepted and stored as Latin integers
   s = await ctrl.addManualLesson({ subjectKey: 'fikh', lessonNo: '١٤٩', title: '', bookTitle: '' });
   assert.equal(s.rows.length, 2);
-  assert.equal(seqOf(s.rows, 'fikh', 149).key, '2026-12-30|fikh|149|m');
-  assert.equal(seqOf(s.rows, 'fikh', 149).sequenceName, '20261230 فقه 149');
+  assert.equal(seqOf(s.rows, 'fikh', 149).key, '2027-01-10|fikh|149|m');
+  assert.equal(seqOf(s.rows, 'fikh', 149).sequenceName, '20270110 فقه 149');
   // rows sorted by library subject order (tafsir then fikh)
   assert.deepEqual(s.rows.map((r) => r.subjectKey), ['tafsir', 'fikh']);
 
@@ -537,24 +544,24 @@ test('controller: manual lessons — add, dedupe, persist across instances, remo
   assert.equal(ctrl.getSnapshot().rows.length, 3);
 
   // persisted config survives a new controller instance (project change / panel reload)
-  await ctrl.setDate('2026-12-30');
+  await ctrl.setDate('2027-01-10');
   const ctrl2 = createController(makeSandbox());
   const s2 = await ctrl2.init();
   assert.equal(s2.date, s2.date >= '2026-01-01' ? s2.date : s2.date); // today
-  let s3 = await ctrl2.setDate('2026-12-30');
-  assert.equal(s3.rows.map((r) => r.key).join(','), '2026-12-30|tafsir|180|m,2026-12-30|fikh|149|m');
+  let s3 = await ctrl2.setDate('2027-01-10');
+  assert.equal(s3.rows.map((r) => r.key).join(','), '2027-01-10|tafsir|180|m,2027-01-10|fikh|149|m');
 
   // remove: auto lessons cannot be removed through the manual API
   await assert.rejects(() => ctrl2.removeManualLesson('2026-12-13|tafsir|198|a'), /يدويًا/);
-  await assert.rejects(() => ctrl2.removeManualLesson('2026-12-30|tafsir|999|m'), /غير موجود/);
-  s3 = await ctrl2.removeManualLesson('2026-12-30|tafsir|180|m');
-  assert.deepEqual(s3.rows.map((r) => r.key), ['2026-12-30|fikh|149|m']);
+  await assert.rejects(() => ctrl2.removeManualLesson('2027-01-10|tafsir|999|m'), /غير موجود/);
+  s3 = await ctrl2.removeManualLesson('2027-01-10|tafsir|180|m');
+  assert.deepEqual(s3.rows.map((r) => r.key), ['2027-01-10|fikh|149|m']);
   const saved2 = JSON.parse(fs.readFileSync(path.join(appData, 'config.json'), 'utf8'));
-  assert.equal(saved2.manualLessons['2026-12-30'].length, 1);
-  s3 = await ctrl2.removeManualLesson('2026-12-30|fikh|149|m');
+  assert.equal(saved2.manualLessons['2027-01-10'].length, 1);
+  s3 = await ctrl2.removeManualLesson('2027-01-10|fikh|149|m');
   assert.equal(s3.rows.length, 0);
   const saved3 = JSON.parse(fs.readFileSync(path.join(appData, 'config.json'), 'utf8'));
-  assert.equal(saved3.manualLessons['2026-12-30'], undefined);
+  assert.equal(saved3.manualLessons['2027-01-10'], undefined);
 
   // manual entry that duplicates an auto lesson in the hub data is hidden (auto wins, key ends with |a)
   const cfg = JSON.parse(fs.readFileSync(path.join(appData, 'config.json'), 'utf8'));
