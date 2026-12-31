@@ -118,13 +118,13 @@
   },
   "hubData": {
     "path": "library/hub-data/app-data.json",
-    "generatedAt": "2026-12-13T09:35:23+00:00",
+    "generatedAt": "2026-12-31T06:16:23+00:00",
     "counts": {
-      "days": 325,
-      "active_days": 247,
-      "lessons": 748,
+      "days": 998,
+      "active_days": 261,
+      "lessons": 790,
       "sermons": 62,
-      "fatwas": 160
+      "fatwas": 170
     }
   },
   "exportPreset": {
