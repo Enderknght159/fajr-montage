@@ -101,6 +101,16 @@
     return String(name).replace(/[\\/:*?"<>|]/g, '-').replace(/\s+/g, ' ').trim();
   }
 
+  // Normalize text for thumbnail signatures: drop Arabic diacritics/tatweel so
+  // spelling-only differences do not force a needless re-render.
+  function normSigText(v) {
+    return String(v == null ? '' : v)
+      .replace(/[\u064B-\u0652\u0670\u0640]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+  }
+
   function firstValue() {
     for (var i = 0; i < arguments.length; i++) {
       var v = arguments[i];
@@ -133,6 +143,7 @@
       busy: false,
       busyKey: null,
       busyLabel: '',
+      lastReset: null,
       listeners: [],
       initPromise: null
     };
@@ -713,6 +724,29 @@
 
     /* ----------------------------- rows --------------------------- */
 
+    function sequenceNameFor(subjectKey, dateISO, lessonNo) {
+      var entry = subjectEntry(subjectKey);
+      var sequenceLabel = entry.sequenceLabel || entry.label || subjectKey;
+      return compactDate(dateISO) + ' ' + sequenceLabel + ' ' + String(lessonNo);
+    }
+
+    // Signature of everything that is drawn on the lesson card. The cache path is
+    // versioned by this signature, so a changed book/number/date always produces a
+    // new file (Premiere keeps using the old project item if the path is reused).
+    function thumbSigFor(generatorSubjectKey, dateISO, lessonNo, bookTitle) {
+      var c = cepApi();
+      var raw = [generatorSubjectKey, dateISO, String(lessonNo), normSigText(bookTitle)].join('|');
+      return c.sha1(raw).slice(0, 12);
+    }
+
+    function thumbPathFor(generatorSubjectKey, dateISO, lessonNo, bookTitle, thumbFilename) {
+      var c = cepApi();
+      var p = c.path();
+      var sig = thumbSigFor(generatorSubjectKey, dateISO, lessonNo, bookTitle);
+      var dir = p.join(c.paths.cache, 'thumbs-v3', dateISO, sig);
+      return { sig: sig, dir: dir, path: p.join(dir, thumbFilename) };
+    }
+
     function makeRow(input) {
       var c = cepApi();
       var p = c.path();
@@ -723,22 +757,35 @@
       var sequenceLabel = entry.sequenceLabel || entry.label || subjectKey;
       var subjectLabel = entry.label || sequenceLabel || subjectKey;
       var generatorSubjectKey = entry.generatorSubjectKey || subjectKey;
-      var sequenceName = compactDate(date) + ' ' + sequenceLabel + ' ' + String(lessonNo);
+      var sequenceName = sequenceNameFor(subjectKey, date, lessonNo);
+      var bookTitle = input.bookTitle || '';
       var thumbFilename = thumbNameFor(generatorSubjectKey, date);
-      var cacheDir = p.join(c.paths.cache, 'thumbs-v2', date);
-      var thumbPath = p.join(cacheDir, thumbFilename);
+      var thumbInfo = thumbPathFor(generatorSubjectKey, date, lessonNo, bookTitle, thumbFilename);
+      var thumbPath = thumbInfo.path;
       var exportRoot = str(currentConfig().exportRoot);
       var exportDir = exportRoot ? p.join(exportRoot, compactDate(date)) : '';
       var exportPath = exportDir ? p.join(exportDir, sequenceName + '.mp4') : '';
       var hostSeq = findSequence(sequenceName);
+      var hostUp = !!state.host.connected;
       var applied = state.projectState.applied && state.projectState.applied[sequenceName];
       var exportedState = state.projectState.exported && state.projectState.exported[sequenceName];
-      var arranged = !!((hostSeq && hostSeq.arranged) || (applied && applied.arranged));
       var sequenceExists = !!hostSeq;
-      var exported = !!(safeExists(c, exportPath) || (exportedState && arranged));
+      // When Premiere is connected, the project is the source of truth: a sequence
+      // deleted from Premiere must not stay "arranged"/"exported" because of local state.
+      var arranged = hostUp
+        ? !!(hostSeq && hostSeq.arranged)
+        : !!((hostSeq && hostSeq.arranged) || (applied && applied.arranged));
+      var exportFileExists = safeExists(c, exportPath);
+      var exported = hostUp
+        ? !!(sequenceExists && arranged && (exportFileExists || (exportedState && arranged)))
+        : !!(exportFileExists || (exportedState && arranged));
+      var wasManaged = !!(applied || exportedState);
+      var sequenceMissing = hostUp && !sequenceExists && wasManaged;
+      var thumbStale = !!(hostUp && sequenceExists && arranged && applied && applied.thumbSig !== thumbInfo.sig);
       var error = state.rowErrors[input.key] || '';
       var thumbExists = safeExists(c, thumbPath);
-      var status = error ? 'error' : exported ? 'exported' : arranged ? 'arranged' : sequenceExists ? 'sequence' : 'new';
+      var status = error ? 'error' : exported ? 'exported' : arranged ? 'arranged'
+        : sequenceMissing ? 'missing' : sequenceExists ? 'sequence' : 'new';
       return {
         key: input.key,
         date: date,
@@ -746,18 +793,22 @@
         subjectLabel: subjectLabel,
         lessonNo: lessonNo,
         title: input.title || '',
-        bookTitle: input.bookTitle || '',
+        bookTitle: bookTitle,
         reciter: input.reciter || '',
         sequenceName: sequenceName,
         thumbFilename: thumbFilename,
+        thumbSig: thumbInfo.sig,
         thumbUrl: thumbExists ? c.toFileUrl(thumbPath) : '',
         thumbPath: thumbPath,
+        thumbStale: thumbStale,
         exportDir: exportDir,
         exportPath: exportPath,
+        exportFileExists: exportFileExists,
         status: status,
         sequenceExists: sequenceExists,
         arranged: arranged,
         exported: exported,
+        sequenceMissing: sequenceMissing,
         isActive: !!(state.activeSequenceName && state.activeSequenceName === sequenceName) || !!(hostSeq && hostSeq.isActive),
         manual: !!input.manual,
         error: error
@@ -865,6 +916,7 @@
         rows: rows,
         subjects: subjects,
         library: { version: lib && lib.version ? String(lib.version) : '', missing: lib ? !!lib.missing : true },
+        lastReset: state.lastReset,
         canExport: !!(exportRoot && state.host.connected)
       };
     }
@@ -922,7 +974,7 @@
         return Promise.reject(new Error('مولّد الصور المصغرة (js/generator.js) غير محمّل. أعد فتح اللوحة.'));
       }
       var c = cepApi();
-      var cacheDir = c.path().join(c.paths.cache, 'thumbs-v2', row.date);
+      var cacheDir = c.path().dirname(row.thumbPath);
       var args = {
         subjectKey: entry.generatorSubjectKey || row.subjectKey,
         lessonNo: row.lessonNo,
@@ -1052,7 +1104,11 @@
         throw arrErr;
       }
 
-      state.projectState.applied[row.sequenceName] = { arranged: true, arrangedAt: new Date().toISOString() };
+      state.projectState.applied[row.sequenceName] = {
+        arranged: true,
+        arrangedAt: new Date().toISOString(),
+        thumbSig: row.thumbSig || null
+      };
       try { saveProjectState(); } catch (e) { /* state is best effort; the host flag still counts */ }
       await refreshHost();
       return payload;
@@ -1221,7 +1277,7 @@
           if (!c.exists(preset)) throw new Error('ملف إعدادات التصدير غير موجود: ' + preset);
 
           var fresh = requireRow(key);
-          if (!fresh.arranged || !fresh.sequenceExists) {
+          if (!fresh.arranged || !fresh.sequenceExists || fresh.thumbStale) {
             setLabel('جارٍ ترتيب السيكوينس قبل التصدير…');
             await arrangeCore(fresh, entry, setLabel);
             fresh = requireRow(key);
@@ -1264,6 +1320,61 @@
           if (tmpPath) { try { cepApi().unlink(tmpPath); } catch (e) { /* ignore */ } }
           throw failRow(key, err);
         }
+      });
+      return getSnapshot();
+    }
+
+    // Every sequence name this tool may have created in the current project:
+    // arranged/exported state + all scheduled lesson days + manual lessons.
+    function allManagedSequenceNames() {
+      var names = {};
+      var applied = (state.projectState && state.projectState.applied) || {};
+      var exported = (state.projectState && state.projectState.exported) || {};
+      Object.keys(applied).forEach(function (n) { names[n] = true; });
+      Object.keys(exported).forEach(function (n) { names[n] = true; });
+      var days = (state.data && Array.isArray(state.data.days)) ? state.data.days : [];
+      days.forEach(function (day) {
+        if (!day || !Array.isArray(day.lessons)) return;
+        day.lessons.forEach(function (l) {
+          if (!l || !str(l.subject) || !toInt(l.no)) return;
+          names[sequenceNameFor(str(l.subject), day.date, toInt(l.no))] = true;
+        });
+      });
+      var manual = currentConfig().manualLessons || {};
+      Object.keys(manual).forEach(function (date) {
+        if (!Array.isArray(manual[date])) return;
+        manual[date].forEach(function (m) {
+          if (!m || !str(m.subjectKey) || !toInt(m.lessonNo)) return;
+          names[sequenceNameFor(str(m.subjectKey), date, toInt(m.lessonNo))] = true;
+        });
+      });
+      return Object.keys(names).sort();
+    }
+
+    // Clears the tool's own sequences/bins from the Premiere project and resets the
+    // local per-project state. Exported MP4 files are never touched.
+    async function resetProject() {
+      await withBusy(null, 'جارٍ تصفير المشروع…', async function () {
+        await ensureHost();
+        var c = cepApi();
+        var payload = {
+          sequenceNames: allManagedSequenceNames(),
+          titleTrack: TITLE_TRACK
+        };
+        var libBins = state.library && state.library.bins;
+        if (libBins) payload.bins = libBins;
+        var res = await c.callHost('resetProject', payload, { timeoutMs: 180000 });
+        var d = hostData(res);
+        state.projectState = { applied: {}, exported: {} };
+        state.rowErrors = {};
+        try { saveProjectState(); } catch (e) { /* state is best effort */ }
+        state.lastReset = {
+          deletedSequences: Array.isArray(d.deletedSequences) ? d.deletedSequences : [],
+          skippedSequences: Array.isArray(d.skippedSequences) ? d.skippedSequences : [],
+          deletedBins: Array.isArray(d.deletedBins) ? d.deletedBins : [],
+          warnings: Array.isArray(d.warnings) ? d.warnings : []
+        };
+        await refreshHost();
       });
       return getSnapshot();
     }
@@ -1343,6 +1454,7 @@
       prepareLesson: prepareLesson,
       arrangeLesson: arrangeLesson,
       exportLesson: exportLesson,
+      resetProject: resetProject,
       chooseExportRoot: chooseExportRoot,
       setContentTrack: setContentTrack,
       openExportFolder: openExportFolder,

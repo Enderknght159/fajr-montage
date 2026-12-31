@@ -8,7 +8,7 @@
 
   var MONTHS = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
   var DAYS = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
-  var STATUS_TEXT = { 'new': 'جديد', sequence: 'السيكوينس جاهز', arranged: 'مرتّب', exported: 'تم التصدير', error: 'خطأ' };
+  var STATUS_TEXT = { 'new': 'جديد', sequence: 'السيكوينس جاهز', arranged: 'مرتّب', exported: 'تم التصدير', missing: 'السيكوينس محذوف', error: 'خطأ' };
   var BUSY_TEXT = {
     prepare: 'جارٍ تجهيز السيكوينس…',
     arrange: 'جارٍ ترتيب المقدمة والنهاية…',
@@ -18,7 +18,8 @@
     refresh: 'جارٍ التحديث…',
     'open-folder': 'جارٍ فتح المجلد…',
     today: 'جارٍ التحميل…',
-    add: 'جارٍ إضافة الدرس…'
+    add: 'جارٍ إضافة الدرس…',
+    'reset-project': 'جارٍ تصفير المشروع…'
   };
 
   function esc(v) {
@@ -286,6 +287,22 @@
       });
     }
 
+    function resetProject() {
+      return wait(300).then(function () {
+        snapshot.rows.forEach(function (row) {
+          row.arranged = false;
+          row.exported = false;
+          row.sequenceExists = false;
+          row.sequenceMissing = false;
+          row.thumbStale = false;
+          row.status = 'new';
+        });
+        snapshot.lastReset = { deletedSequences: [], skippedSequences: [], deletedBins: ['Fajr Montage'], warnings: [] };
+        emit();
+        return snapshot;
+      });
+    }
+
     function chooseExportRoot() {
       if (snapshot.busy) return Promise.resolve(snapshot);
       snapshot.busy = true;
@@ -320,6 +337,7 @@
       prepareLesson: prepareLesson,
       arrangeLesson: arrangeLesson,
       exportLesson: exportLesson,
+      resetProject: resetProject,
       chooseExportRoot: chooseExportRoot,
       setContentTrack: setContentTrack,
       openExportFolder: openExportFolder,
@@ -421,14 +439,21 @@
       var exported = !!row.exported || row.status === 'exported';
       var arranged = !!row.arranged || exported || row.status === 'arranged';
       var hasSeq = !!row.sequenceExists || arranged || row.status === 'sequence';
+      var missing = row.status === 'missing' || !!row.sequenceMissing;
       if (exported) {
         list.push({ kind: 'export', key: row.key, label: 'تصدير مرة أخرى', cls: 'quiet' });
+        list.push({ kind: 'arrange', key: row.key, label: 'إعادة الترتيب', cls: 'quiet' });
         if (typeof controller.openExportFolder === 'function') {
           list.push({ kind: 'open-folder', key: row.key, label: 'فتح مجلد التصدير', cls: 'quiet' });
         }
-      } else if (arranged) {
+      } else if (arranged && hasSeq) {
         list.push({ kind: 'export', key: row.key, label: 'تصدير', cls: 'primary' });
         list.push({ kind: 'arrange', key: row.key, label: 'إعادة الترتيب', cls: 'quiet' });
+      } else if (missing) {
+        list.push({ kind: 'prepare', key: row.key, label: 'إعادة إنشاء السيكوينس', cls: 'primary' });
+        if (row.exportFileExists && typeof controller.openExportFolder === 'function') {
+          list.push({ kind: 'open-folder', key: row.key, label: 'فتح مجلد التصدير', cls: 'quiet' });
+        }
       } else if (hasSeq) {
         list.push({ kind: 'arrange', key: row.key, label: 'رتّب المقدمة والنهاية', cls: 'primary' });
       } else {
@@ -583,6 +608,7 @@
         : '<span class="field__none">لم يُحدَّد بعد</span>';
       var choosing = !!(state.pending && state.pending.kind === 'choose-root');
       var todayRunning = !!(state.pending && state.pending.kind === 'today');
+      var resetting = !!(state.pending && state.pending.kind === 'reset-project');
       var tracks = [0, 1, 2, 3].map(function (i) {
         return '<option value="' + i + '"' + (s.contentTrack === i ? ' selected' : '') + '>V' + (i + 1) + '</option>';
       }).join('');
@@ -609,6 +635,10 @@
             '<span class="select-wrap"><select class="control control--select" id="fajr-track" data-focus="track"' + (busy ? ' disabled' : '') + '>' + tracks + '</select></span>' +
             '<p class="hint">المسار الذي تُوضع فيه لقطات الدرس داخل السيكوينس.</p>' +
             (s.presetPath ? '<p class="hint">قالب السيكوينس: <span class="path" dir="ltr">' + esc(s.presetPath) + '</span></p>' : '') +
+            '<div class="settings__danger">' +
+              '<button class="btn btn--danger" type="button" data-act="reset-project" data-focus="reset-project"' + (busy ? ' disabled' : '') + '>' + (resetting ? BUSY_TEXT['reset-project'] : 'تصفير المشروع') + '</button>' +
+              '<p class="hint">يحذف السيكوينسات التي أنشأتها الأداة من مشروع Premiere ويعيد كل الدروس إلى «جديد». لا يحذف ملفات MP4 المصدّرة.</p>' +
+            '</div>' +
           '</div>' +
         '</details>';
     }
@@ -703,6 +733,11 @@
         state.addError = '';
         state.addDraft = null;
         state.addOpen = false;
+      } else if (kind === 'reset-project') {
+        var lr = snap && snap.lastReset;
+        var del = lr && lr.deletedSequences ? lr.deletedSequences.length : 0;
+        var skipped = lr && lr.skippedSequences ? lr.skippedSequences.length : 0;
+        setNotice('تم تصفير المشروع: حُذف ' + del + ' سيكوينس' + (skipped ? '، وتعذّر حذف ' + skipped : '') + '.');
       }
       apply(snap);
     }
@@ -782,6 +817,12 @@
       else if (act === 'arrange' && key) run('arrange', key, function () { return controller.arrangeLesson(key); });
       else if (act === 'export' && key) run('export', key, function () { return controller.exportLesson(key); });
       else if (act === 'remove' && key) run('remove', key, function () { return controller.removeManualLesson(key); });
+      else if (act === 'reset-project') {
+        if (typeof controller.resetProject !== 'function') { setNotice('إجراء التصفير غير متاح في هذه النسخة.'); return; }
+        var ok = !window.confirm || window.confirm('تصفير المشروع؟ سيتم حذف السيكوينسات التي أنشأتها الأداة من مشروع Premiere وإعادة كل الدروس إلى «جديد». ملفات MP4 المصدّرة لن تُحذف.');
+        if (!ok) return;
+        run('reset-project', null, function () { return controller.resetProject(); });
+      }
       else if (act === 'open-folder' && key && typeof controller.openExportFolder === 'function') {
         run('open-folder', key, function () { return controller.openExportFolder(); });
       }

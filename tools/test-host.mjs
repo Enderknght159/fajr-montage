@@ -177,7 +177,7 @@ test("JSX defines the bridge entry point and envelope", () => {
 });
 
 test("JSX declares every action and managed tag", () => {
-  for (const a of ["ping", "listSequences", "createSequence", "arrangeSequence", "exportSequence", "getSequenceSummary"]) {
+  for (const a of ["ping", "listSequences", "createSequence", "arrangeSequence", "exportSequence", "getSequenceSummary", "resetProject"]) {
     chk(HOST_SOURCE.includes(a + ": action" + a.charAt(0).toUpperCase() + a.slice(1)), "action binding missing: " + a);
   }
   for (const tag of ["FM_INTRO", "FM_CARD_START", "FM_OVERLAY", "FM_CARD_END", "FM_OUTRO"]) {
@@ -311,6 +311,28 @@ function makeEnv(cfg = {}) {
       const b = new Item({ name, type: "BIN", children: [] });
       addChild(this, b);
       return b;
+    }
+    deleteBin() {
+      if (env.cfg.deleteBinUnsupported) { return false; }
+      if (this.type !== "BIN") { return false; }
+      /* Like Premiere: deletes the bin and all of its contents. */
+      const drop = (node) => {
+        for (const c of (node._children || [])) {
+          if (c.seq && env.project) {
+            const si = env.project._sequences.indexOf(c.seq);
+            if (si >= 0) { env.project._sequences.splice(si, 1); }
+          }
+          if (c._children) { drop(c); }
+        }
+        node._children = [];
+      };
+      drop(this);
+      if (this._parent && this._parent._children) {
+        const i = this._parent._children.indexOf(this);
+        if (i >= 0) { this._parent._children.splice(i, 1); }
+        this._parent = null;
+      }
+      return true;
     }
     moveBin(bin) {
       if (env.cfg.moveBinResult !== undefined) { return env.cfg.moveBinResult; }
@@ -801,8 +823,14 @@ function binSequenceNames(bin) {
   return (bin._children || []).filter((c) => c.isSequence()).map((c) => c.name);
 }
 function findBinByName(env, name) {
-  for (const c of (env.project.rootItem._children || [])) { if (c.type === "BIN" && c.name === name) { return c; } }
-  return null;
+  const walk = (node) => {
+    for (const c of (node._children || [])) {
+      if (c.type === "BIN" && c.name === name) { return c; }
+      if (c.type === "BIN") { const hit = walk(c); if (hit) { return hit; } }
+    }
+    return null;
+  };
+  return walk(env.project.rootItem);
 }
 function warningCodes(resp) { return (resp.data.warnings || []).map((w) => w.code); }
 function isAscii(s) { return /^[\x00-\x7F]*$/.test(s); }
@@ -903,17 +931,17 @@ test("createSequence clones the in-project template, renames, moves to bin, keep
   eq(r1.resp.data.method, "clone");
   eq(r1.resp.data.template.imported, false);
   eq(r1.resp.data.template.name, "FAJR_TEMPLATE_30");
-  eq(r1.resp.data.bin, "Fajr Montage");
+  eq(r1.resp.data.bin, "Sequences");
 
   const seqs = env.project._sequences;
   eq(seqs.length, 2, "template + clone");
   const tpl = seqs.find((s) => s.sequenceID === "tpl-uid-0001");
   chk(!!tpl, "template still present with original id");
   eq(tpl.name, "FAJR_TEMPLATE_30", "template untouched");
-  const tplBin = findBinByName(env, "Fajr Montage Templates");
+  const tplBin = findBinByName(env, "Templates");
   deepEq(binSequenceNames(tplBin), ["FAJR_TEMPLATE_30"], "template remains in templates bin");
 
-  const clipsBin = findBinByName(env, "Fajr Montage");
+  const clipsBin = findBinByName(env, "Sequences");
   chk(!!clipsBin, "clips bin created");
   deepEq(binSequenceNames(clipsBin), ["درس جديد 1"], "clone moved into clips bin");
   eq(env.calls.importSequences.length, 0, "no import when template already in project");
@@ -958,12 +986,12 @@ test("createSequence imports the template pack once via importSequences(template
   deepEq(env.calls.importSequences[0].ids, ["tpl-uid-0001"]);
   eq(env.calls.importSequences[0].path, env.paths.template);
   eq(env.project._sequences.length, 2, "template + new sequence");
-  const tplBin = findBinByName(env, "Fajr Montage Templates");
+  const tplBin = findBinByName(env, "Templates");
   chk(!!tplBin, "templates bin created on import");
   deepEq(binSequenceNames(tplBin), ["FAJR_TEMPLATE_30"], "template placed in templates bin");
   const tpl = env.project._sequences.find((s) => s.name === "FAJR_TEMPLATE_30");
   eq(tpl.sequenceID, "tpl-uid-0001", "template keeps pack id");
-  deepEq(binSequenceNames(findBinByName(env, "Fajr Montage")), ["New1"]);
+  deepEq(binSequenceNames(findBinByName(env, "Sequences")), ["New1"]);
 
   /* second call for another name: template already imported, no second import */
   const r2 = callHost(env, "createSequence", { name: "New2", templatePath: env.paths.template, templateName: "FAJR_TEMPLATE_30", templateSequenceIds: ["tpl-uid-0001"] });
@@ -991,7 +1019,7 @@ test("createSequence reads sibling sequences.json (mapped shape) and imports all
   const names = env.project._sequences.map((s) => s.name);
   chk(names.includes("FAJR_TEMPLATE_30") && names.includes("FAJR_TEMPLATE_25"), "both templates imported: " + names.join(","));
   chk(names.includes("S"), "clone created");
-  deepEq(binSequenceNames(findBinByName(env, "Fajr Montage Templates")).sort(), ["FAJR_TEMPLATE_25", "FAJR_TEMPLATE_30"], "both templates in templates bin");
+  deepEq(binSequenceNames(findBinByName(env, "Templates")).sort(), ["FAJR_TEMPLATE_25", "FAJR_TEMPLATE_30"], "both templates in templates bin");
 });
 
 test("createSequence reads sibling sequences.json ({sequences:[{name,id}]} and uid-only shapes)", () => {
@@ -1025,8 +1053,8 @@ test("createSequence falls back to importFiles when no ids are known", () => {
   eq(env.calls.importSequences.length, 0, "importSequences skipped without ids");
   eq(env.calls.importFiles.length, 1, "importFiles tried once");
   eq(env.calls.importFiles[0].paths[0], env.paths.template);
-  eq(env.calls.importFiles[0].targetBinName, "Fajr Montage Templates");
-  deepEq(binSequenceNames(findBinByName(env, "Fajr Montage Templates")), ["FAJR_TEMPLATE_30"]);
+  eq(env.calls.importFiles[0].targetBinName, "Templates");
+  deepEq(binSequenceNames(findBinByName(env, "Templates")), ["FAJR_TEMPLATE_30"]);
 });
 
 test("createSequence returns TEMPLATE_IMPORT_FAILED with attempts when nothing is imported", () => {
@@ -1068,7 +1096,7 @@ test("createSequence falls back to importSequences when clone is unavailable or 
     deepEq(env.calls.importSequences[0].ids, ["tpl-uid-0001"]);
     eq(env.project._sequences.filter((s) => s.name === "FAJR_TEMPLATE_30").length, 1, "template still exists once");
     eq(env.project._sequences.filter((s) => s.name === "S").length, 1, "one sequence named S");
-    deepEq(binSequenceNames(findBinByName(env, "Fajr Montage")), ["S"]);
+    deepEq(binSequenceNames(findBinByName(env, "Sequences")), ["S"]);
   }
 });
 
@@ -1188,7 +1216,7 @@ test("arrangeSequence overlays the title blocks on the content and adds six Cros
   eq(findProjectItem(env, env.paths.cardStart)._srcIn, 0);
 
   /* assets imported into the assets bin */
-  const assetsBin = findBinByName(env, "Fajr Montage Assets");
+  const assetsBin = findBinByName(env, "Assets");
   chk(!!assetsBin, "assets bin created");
   const importedInAssets = assetsBin._children.filter((c) => c.type === "CLIP").length;
   eq(importedInAssets, 5, "5 assets imported into assets bin");
@@ -1492,7 +1520,7 @@ test("arrangeSequence waits for an asynchronous importFiles (item appears a few 
   eq(r.resp.ok, true, JSON.stringify(r.resp));
   deepEq(layoutF(env.target), standardLayoutF(), "standard layout despite delayed items");
   eq(env.pendingImports.length, 0, "all delayed asset items became visible");
-  const assetsBin = findBinByName(env, "Fajr Montage Assets");
+  const assetsBin = findBinByName(env, "Assets");
   eq(assetsBin._children.filter((c) => c.type === "CLIP").length, 5, "5 assets imported into assets bin");
   for (const k of ["intro", "outro", "overlay", "cardStart", "cardEnd"]) {
     eq(countProjectItems(env, env.paths[k]), 1, "asset imported exactly once: " + k);
@@ -1505,9 +1533,9 @@ test("arrangeSequence falls back to importing in the project root when the asset
   eq(r.resp.ok, true, JSON.stringify(r.resp));
   deepEq(layoutF(env.target), standardLayoutF(), "standard layout after root fallback");
   eq(env.calls.importFiles.length, 10, "2 attempts per asset (bin failed, root succeeded)");
-  eq(env.calls.importFiles[0].targetBinName, "Fajr Montage Assets");
+  eq(env.calls.importFiles[0].targetBinName, "Assets");
   eq(env.calls.importFiles[1].targetBinName, "Root Bin");
-  const assetsBin = findBinByName(env, "Fajr Montage Assets");
+  const assetsBin = findBinByName(env, "Assets");
   eq(assetsBin._children.filter((c) => c.type === "CLIP").length, 5, "root-imported assets moved into the assets bin");
   for (const k of ["intro", "outro", "overlay", "cardStart", "cardEnd"]) {
     eq(countProjectItems(env, env.paths[k]), 1, "no duplicate asset: " + k);
@@ -2153,7 +2181,8 @@ test("unknown action and missing action return structured errors (handle still r
   eq(r.resp.ok, false);
   eq(r.resp.action, "explode");
   eq(r.resp.error.code, "UNKNOWN_ACTION");
-  eq(r.resp.error.details.knownActions.length, 6);
+  eq(r.resp.error.details.knownActions.length, 7);
+  chk(r.resp.error.details.knownActions.includes("resetProject"), "resetProject is a known action");
   eq(r.resp.data, undefined);
 
   r = callHost(env, "toString", {});
@@ -2427,6 +2456,70 @@ test("dispatch never throws and always produces the envelope shape", () => {
   eq(internal.error.code, "INTERNAL");
   chk(internal.error.message.includes("kaboom"), "internal error message preserved");
 });
+
+/* ---------------- managed bins + resetProject ---------------- */
+
+console.log("\n[8] managed bins and resetProject");
+
+test("managed bins: one root bin with Sequences/Assets/Templates, migrating legacy root-level bins", () => {
+  const env = makeFixture({ withTarget: false });
+  /* legacy root-level assets bin with an item + legacy clips inside the old master bin */
+  const oldAssets = env.project.rootItem.createBin("Fajr Montage Assets");
+  const oldAssetItem = new env.Item({ name: "old-asset.png", mediaPath: "C:/media/old-asset.png", type: "CLIP" });
+  oldAssetItem._parent = oldAssets;
+  oldAssets._children.push(oldAssetItem);
+  const oldMaster = env.project.rootItem.createBin("Fajr Montage");
+  oldMaster._children.push(new env.Item({ name: "20261230 تفسير 1", type: "CLIP", seq: { name: "20261230 تفسير 1" } }));
+
+  const r = callHost(env, "createSequence", { name: "S", templatePath: env.paths.template, templateName: "FAJR_TEMPLATE_30" });
+  eq(r.resp.ok, true, JSON.stringify(r.resp));
+
+  const rootBins = (env.project.rootItem._children || []).filter((c) => c.type === "BIN");
+  eq(rootBins.length, 1, "exactly one managed bin at the project root");
+  eq(rootBins[0].name, "Fajr Montage", "root bin name");
+  const names = rootBins[0]._children.filter((c) => c.type === "BIN").map((c) => c.name).sort();
+  deepEq(names, ["Assets", "Sequences", "Templates"], "three sub-bins inside the root");
+  chk(!findBinByNameExact(env, "Fajr Montage Templates") && !findBinByNameExact(env, "Fajr Montage Assets"), "legacy top-level bins removed");
+  eq(findBinByName(env, "Assets")._children.filter((c) => c.name === "old-asset.png").length, 1, "legacy asset moved into Assets");
+  deepEq(binSequenceNames(findBinByName(env, "Templates")), ["FAJR_TEMPLATE_30"], "template moved into Templates");
+  deepEq(binSequenceNames(findBinByName(env, "Sequences")), ["20261230 تفسير 1", "S"], "old and new sequences in Sequences");
+});
+
+test("resetProject deletes managed sequences and the managed root bin, leaving user sequences alone", () => {
+  const env = makeFixture();
+  const userSeq = env.makeContentSequence({ name: "User Sequence", clips: [{ name: "u", start: 0, end: 5 }] });
+  let r = callHost(env, "arrangeSequence", arrangePayload(env));
+  eq(r.resp.ok, true, "arrange ok");
+
+  r = callHost(env, "resetProject", { sequenceNames: [env.target.name, "20261230 تفسير 1"], titleTrack: 3 });
+  eq(r.ret, "OK");
+  eq(r.resp.ok, true, JSON.stringify(r.resp));
+  chk(isAscii(r.raw), "reset response is ASCII");
+  deepEq(r.resp.data.deletedSequences.sort(), [env.target.name, "FAJR_TEMPLATE_30"].sort(), "listed managed sequence and the managed template deleted");
+  deepEq(r.resp.data.skippedSequences, [], "nothing skipped");
+  chk(r.resp.data.deletedBins.includes("Fajr Montage"), "managed root bin deleted");
+  const remaining = env.project._sequences.map((s) => s.name);
+  deepEq(remaining, ["User Sequence"], "only the user sequence remains");
+  eq(findBinByName(env, "Fajr Montage"), null, "root bin is gone from the project");
+  eq(countProjectItems(env, env.paths.intro), 0, "managed assets removed with the root bin");
+  eq(userSeq.name, "User Sequence");
+});
+
+test("resetProject returns structured warnings when bin deletion is unsupported", () => {
+  const env = makeFixture({ cfg: { deleteBinUnsupported: true } });
+  let r = callHost(env, "arrangeSequence", arrangePayload(env));
+  eq(r.resp.ok, true);
+  r = callHost(env, "resetProject", { sequenceNames: [], titleTrack: 3 });
+  eq(r.resp.ok, true, JSON.stringify(r.resp));
+  chk(r.resp.data.deletedSequences.includes(env.target.name), "managed-intro sequence deleted even without a name list");
+  chk(warningCodes(r.resp).includes("BIN_DELETE_FAILED"), "bin delete failure reported as warning");
+  eq(env.project._sequences.map((s) => s.name).includes("FAJR_TEMPLATE_30"), false, "managed template sequence inside the bin tree is deleted");
+});
+
+function findBinByNameExact(env, name) {
+  for (const c of (env.project.rootItem._children || [])) { if (c.type === "BIN" && c.name === name) { return c; } }
+  return null;
+}
 
 /* ================================================================== *
  * Summary                                                             *

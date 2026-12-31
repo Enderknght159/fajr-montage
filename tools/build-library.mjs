@@ -371,6 +371,12 @@ export function buildLibrary({ assets = DEFAULT_ASSETS, hub = DEFAULT_HUB, force
       generatedAt: appData.meta?.generated_at ?? null,
       counts: appData.meta?.counts ?? null,
     },
+    bins: {
+      root: 'Fajr Montage',
+      clips: 'Sequences',
+      assets: 'Assets',
+      templates: 'Templates',
+    },
     exportPreset: {
       path: PRESET_REL,
       status: fs.existsSync(abs(PRESET_REL)) ? 'ready' : 'missing',

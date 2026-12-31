@@ -87,22 +87,25 @@ Payload: `{ name, templatePath, templateName, templateSequenceIds?: string[] | s
    `NAME_CONFLICT_TEMPLATE`.
 2. Template lookup (`ensureTemplate`): the template sequence is considered already present if a
    sequence is named `templateName`, or has a known template id (`sequenceID`), or (without
-   name/ids) is the only sequence in the `Fajr Montage Templates` bin.
+   name/ids) is the only sequence in the `Templates` sub-bin of the single managed root bin
+   `Fajr Montage` (legacy root-level `Fajr Montage Templates` / `Fajr Montage Assets` bins are
+   migrated into `Fajr Montage/{Templates,Assets}` and deleted when empty).
 3. Otherwise the pack is imported **once**: template ids come from `payload.templateSequenceIds`,
    else from the sibling `sequences.json` next to the template pack. With ids,
    `app.project.importSequences(templatePath, [ids for all templates])` is called once; new
    sequences are detected by comparing `sequenceID`s before/after and the one named
    `templateName` is the template. Fallback when no ids are known or the call yields nothing:
    `app.project.importFiles([templatePath], true, templatesBin, false)` and the same detection.
-   The template is moved into `Fajr Montage Templates` (payload `bins.templates` overrides).
+   The template is moved into `Fajr Montage/Templates` (payload `bins.root` / `bins.templates` override).
 4. The clone: `templateSequence.clone()`; the new sequence is the one with a new `sequenceID`
    (clone naming is ignored). If `clone` is missing, returns false or throws, the fallback is
    `importSequences(templatePath, [templateSequenceID])` — the imported copy becomes the new
    sequence. If both fail: `UNSUPPORTED_CREATE` (details list what was tried).
 5. Rename: `sequence.name = name`, else `sequence.projectItem.name = name`; verified. On
    failure the clone is deleted (`deleteSequence`) and `RENAME_FAILED` is returned.
-6. `projectItem.moveBin(bin)` into the `Fajr Montage` bin (payload `bins.clips`); failure is a
-   `BIN_MOVE_FAILED` warning. `project.openSequence(newId)` is attempted (non-fatal).
+6. `projectItem.moveBin(bin)` into the `Fajr Montage/Sequences` sub-bin (payload `bins.root` /
+   `bins.clips`); failure is a `BIN_MOVE_FAILED` warning. `project.openSequence(newId)` is
+   attempted (non-fatal).
 
 `data`: `{ sequence: { name, id }, existed, method: "existing"|"clone"|"importSequences",
 template: { name, id, imported, importMode: "importSequences"|"importFiles"|null } | null, bin,
@@ -134,7 +137,7 @@ Payload:
               "endCardFrames": 180, "outroFrames": 256,
               "introSourceInFrames": 0, "outroSourceInFrames": 30, "fps": 30, "transitionFrames": 30 },
   "contentTrack": 0, "titleTrack": 3, "overlayTrack": 2,
-  "bins": { "assets": "Fajr Montage Assets", "clips": "Fajr Montage", "templates": "Fajr Montage Templates" }
+  "bins": { "root": "Fajr Montage", "clips": "Sequences", "assets": "Assets", "templates": "Templates" }
 }
 ```
 
@@ -286,6 +289,17 @@ Payload: `{ sequenceName, contentTrack?: 0, titleTrack?: 3, overlayTrack?: 2 }`.
 arranged, hasManagedIntro, clips: [ { name, track: "V1"|"A1", trackType: "video"|"audio",
 trackIndex, startSeconds, endSeconds, durationSeconds, startTicks, endTicks, managedTag,
 isManaged, nodeId } ], tracks: [ { name, trackType, trackIndex, clipCount, trackName } ] }`.
+
+### `resetProject`
+Payload: `{ sequenceNames?: string[], titleTrack?: 3, bins?: { root, clips, assets, templates } }`.
+Deletes the sequences listed in `sequenceNames`, every sequence inside the managed root bin
+(lesson sequences and template sequences), and arranged sequences carrying the managed
+`FM_INTRO` marker when no list is supplied. Never deletes template-named `_FM_TPL_*` sequences
+listed explicitly. After the sequences are removed the managed root bin and its remaining
+media/items are deleted with `deleteBin()`.
+`data`: `{ deletedSequences, skippedSequences: [{ name, reason }], deletedBins,
+remainingSequences, warnings }` (`SEQUENCE_DELETE_FAILED` / `BIN_DELETE_FAILED` warnings when a
+delete is refused). Exported MP4 files are outside the host's scope and are never touched.
 
 ## Error codes
 `NO_PROJECT`, `BAD_REQUEST`, `UNKNOWN_ACTION`, `REQUEST_READ_FAILED`, `INVALID_PAYLOAD`,

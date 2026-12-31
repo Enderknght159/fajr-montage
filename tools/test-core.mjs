@@ -118,6 +118,16 @@ function makeFakeHost(opts = {}) {
       return { ok: true, data: { outputPath: payload.outputPath, exported: true } };
     }
     if (action === 'getSequenceSummary') return { ok: true, data: {} };
+    if (action === 'resetProject') {
+      var wanted = {};
+      (payload.sequenceNames || []).forEach((n) => { wanted[n] = true; });
+      var deleted = [];
+      host.sequences = host.sequences.filter((s) => {
+        if (wanted[s.name] || s.arranged) { deleted.push(s.name); return false; }
+        return true;
+      });
+      return { ok: true, data: { deletedSequences: deleted, skippedSequences: [], deletedBins: ['Fajr Montage'], remainingSequences: host.sequences.length, warnings: [] } };
+    }
     throw new Error('أمر غير معروف في الاختبار: ' + action);
   };
   return host;
@@ -405,9 +415,9 @@ test('cep: openFolder returns false for a missing folder; chooseFolder rejects c
 
 /* --------------------------- naming / rows --------------------------- */
 
-test('controller: public API surface is exactly the 13 UI methods', () => {
+test('controller: public API surface is exactly the 14 UI methods', () => {
   const expected = ['init', 'refresh', 'setDate', 'addManualLesson', 'removeManualLesson', 'prepareLesson',
-    'arrangeLesson', 'exportLesson', 'chooseExportRoot', 'setContentTrack', 'openExportFolder', 'getSnapshot', 'onChange'];
+    'arrangeLesson', 'exportLesson', 'resetProject', 'chooseExportRoot', 'setContentTrack', 'openExportFolder', 'getSnapshot', 'onChange'];
   const ctrl = createController({ Fajr: {}, FajrThumbnails: thumbs });
   assert.deepEqual(Object.keys(ctrl).sort(), expected.slice().sort());
   for (const name of expected) assert.equal(typeof ctrl[name], 'function', name);
@@ -456,7 +466,7 @@ test('controller: naming, rows, statuses and dates from the bundled hub snapshot
   assert.equal(tafsir.key, '2026-12-13|tafsir|198|a');
   assert.equal(tafsir.sequenceName, '20261213 تفسير 198');
   assert.equal(tafsir.thumbFilename, 'التفسير_13-12-2026.png');
-  assert.equal(tafsir.thumbPath, path.join(cep.paths.cache, 'thumbs-v2', '2026-12-13', 'التفسير_13-12-2026.png'));
+  assert.equal(tafsir.thumbPath, path.join(cep.paths.cache, 'thumbs-v3', '2026-12-13', tafsir.thumbSig, 'التفسير_13-12-2026.png'));
   assert.equal(tafsir.thumbUrl, '');
   assert.equal(tafsir.exportDir, '');
   assert.equal(tafsir.exportPath, '');
@@ -541,6 +551,187 @@ test('controller: book falls back to subjects[].books by date when lesson.book i
   assert.equal(seqOf(s.rows, 'nahw', 25).bookTitle, 'كتاب الإعراب عن قواعد الإعراب');
   s = await ctrl.setDate('2026-06-11');
   assert.equal(seqOf(s.rows, 'nahw', 1).bookTitle, 'كتاب قواعد اللغة العربية');
+});
+
+test('controller: thumbnail signature follows the book and a changed book regenerates it', async () => {
+  const appData = tmpDir('thumb-sig');
+  const lib = makeTempLibrary();
+  useCep(appData, { libraryDir: lib.dir, devLibraryDir: lib.dir, installedLibraryDir: lib.dir });
+  const dayData = (book) => ({
+    meta: { generated_at: '2026-12-30T09:00:00+00:00' },
+    subjects: [{ key: 'tafsir', name: 'التفسير', book: 'كتاب التفسير' }],
+    days: [{ date: '2026-12-30', lessons: [{ subject: 'tafsir', no: 180, topic: 'درس', book, reciter: null }] }]
+  });
+  const host = makeFakeHost();
+  const key = '2026-12-30|tafsir|180|a';
+  const win1 = makeSandbox({ host, fetchJson: onlineFetch(dayData('كتاب تفسير آيات الأحكام')) });
+  const ctrl1 = createController(win1);
+  await ctrl1.init();
+  await ctrl1.setDate('2026-12-30');
+  let snap = await ctrl1.prepareLesson(key);
+  const row1 = snap.rows[0];
+  assert.equal(row1.bookTitle, 'كتاب تفسير آيات الأحكام');
+  assert.equal(fs.existsSync(row1.thumbPath), true);
+  const sig1 = row1.thumbSig;
+  const path1 = row1.thumbPath;
+  assert.equal(win1._generator.calls.length, 1);
+
+  // Same day, new book (the old cache file still exists but must not be reused).
+  const win2 = makeSandbox({ host, fetchJson: onlineFetch(dayData('كتاب قواعد اللغة العربية')) });
+  const ctrl2 = createController(win2);
+  await ctrl2.init();
+  await ctrl2.setDate('2026-12-30');
+  let row = ctrl2.getSnapshot().rows[0];
+  assert.equal(row.bookTitle, 'كتاب قواعد اللغة العربية');
+  assert.notEqual(row.thumbSig, sig1, 'book change changes the signature');
+  assert.notEqual(row.thumbPath, path1, 'new book gets a new cache path for Premiere');
+  assert.equal(row.thumbUrl, '', 'old thumbnail is not shown for the new book');
+  assert.equal(fs.existsSync(row.thumbPath), false);
+  snap = await ctrl2.prepareLesson(key);
+  row = snap.rows[0];
+  assert.equal(win2._generator.calls.length, 1);
+  assert.equal(win2._generator.calls[0].bookTitle, 'كتاب قواعد اللغة العربية');
+  assert.equal(fs.existsSync(row.thumbPath), true);
+  assert.ok(row.thumbUrl.startsWith('file:///'));
+  assert.equal(fs.existsSync(path1), true, 'old cache file is left alone');
+
+  // prepare again is idempotent for the same book
+  await ctrl2.prepareLesson(key);
+  assert.equal(win2._generator.calls.length, 1);
+});
+
+test('controller: a changed book marks the arranged sequence stale and export re-arranges with the new card', async () => {
+  const appData = tmpDir('stale-arrange');
+  const exportsDir = tmpDir('stale-arrange-exp');
+  useCep(appData, { libraryDir: path.join(ROOT, 'library') });
+  const dayData = (book) => ({
+    meta: { generated_at: '2026-12-30T09:00:00+00:00' },
+    subjects: [{ key: 'tafsir', name: 'التفسير', book: 'كتاب التفسير' }],
+    days: [{ date: '2026-12-30', lessons: [{ subject: 'tafsir', no: 180, topic: 'درس', book, reciter: null }] }]
+  });
+  const host = makeFakeHost();
+  const key = '2026-12-30|tafsir|180|a';
+  const win1 = makeSandbox({ host, fetchJson: onlineFetch(dayData('كتاب تفسير آيات الأحكام')) });
+  win1.Fajr.cep.chooseFolder = async () => exportsDir;
+  const ctrl1 = createController(win1);
+  await ctrl1.init();
+  await ctrl1.chooseExportRoot();
+  await ctrl1.setDate('2026-12-30');
+  let snap = await ctrl1.arrangeLesson(key);
+  const oldPath = snap.rows[0].thumbPath;
+  assert.equal(snap.rows[0].thumbStale, false);
+  const arrangePayload = host.calls.find((c) => c.action === 'arrangeSequence').payload;
+  assert.deepEqual(arrangePayload.bins, { root: 'Fajr Montage', clips: 'Sequences', assets: 'Assets', templates: 'Templates' });
+
+  // New book for the same lesson: the sequence is still arranged in Premiere, but its card is stale.
+  const win2 = makeSandbox({ host, fetchJson: onlineFetch(dayData('كتاب قواعد اللغة العربية')) });
+  const ctrl2 = createController(win2);
+  await ctrl2.init();
+  await ctrl2.setDate('2026-12-30');
+  let row = ctrl2.getSnapshot().rows[0];
+  assert.equal(row.arranged, true);
+  assert.equal(row.sequenceExists, true);
+  assert.equal(row.status, 'arranged');
+  assert.equal(row.thumbStale, true);
+  assert.notEqual(row.thumbPath, oldPath);
+
+  const before = host.calls.filter((c) => c.action === 'arrangeSequence').length;
+  snap = await ctrl2.exportLesson(key);
+  row = snap.rows[0];
+  assert.equal(row.status, 'exported');
+  assert.equal(host.calls.filter((c) => c.action === 'arrangeSequence').length, before + 1, 'export re-arranged the stale sequence');
+  const reArrange = host.calls.filter((c) => c.action === 'arrangeSequence').pop().payload;
+  assert.equal(reArrange.assets.cardStartPath, row.thumbPath, 're-arrange used the regenerated card');
+  assert.equal(fs.existsSync(row.thumbPath), true);
+  assert.equal(row.thumbStale, false);
+});
+
+test('controller: deleting the Premiere sequence after export brings back "prepare" and can recreate it', async () => {
+  const appData = tmpDir('missing-seq');
+  const lib = makeTempLibrary();
+  const exportsDir = tmpDir('missing-seq-exp');
+  useCep(appData, { libraryDir: lib.dir, devLibraryDir: lib.dir, installedLibraryDir: lib.dir });
+  const data = {
+    meta: { generated_at: '2026-12-30T09:00:00+00:00' },
+    subjects: [{ key: 'tafsir', name: 'التفسير', book: 'كتاب تفسير آيات الأحكام' }],
+    days: [{ date: '2026-12-30', lessons: [{ subject: 'tafsir', no: 180, topic: 'درس', book: 'كتاب تفسير آيات الأحكام', reciter: null }] }]
+  };
+  const host = makeFakeHost();
+  const win = makeSandbox({ host, fetchJson: onlineFetch(data) });
+  win.Fajr.cep.chooseFolder = async () => exportsDir;
+  const ctrl = createController(win);
+  await ctrl.init();
+  await ctrl.chooseExportRoot();
+  await ctrl.setDate('2026-12-30');
+  const key = '2026-12-30|tafsir|180|a';
+  let snap = await ctrl.exportLesson(key);
+  assert.equal(snap.rows[0].status, 'exported');
+  assert.equal(snap.rows[0].exportFileExists, true);
+  const seqName = snap.rows[0].sequenceName;
+
+  // User deletes the sequence in Premiere (the exported file stays on disk).
+  host.sequences = host.sequences.filter((s) => s.name !== seqName);
+  snap = await ctrl.refresh();
+  await ctrl.setDate('2026-12-30');
+  let row = ctrl.getSnapshot().rows[0];
+  assert.equal(row.sequenceExists, false);
+  assert.equal(row.arranged, false);
+  assert.equal(row.exported, false);
+  assert.equal(row.sequenceMissing, true);
+  assert.equal(row.status, 'missing');
+  assert.equal(row.exportFileExists, true, 'the exported MP4 is still reported on disk');
+
+  // The recreate action (prepare) creates the sequence again.
+  const before = host.calls.filter((c) => c.action === 'createSequence').length;
+  snap = await ctrl.prepareLesson(key);
+  row = snap.rows[0];
+  assert.equal(host.calls.filter((c) => c.action === 'createSequence').length, before + 1);
+  assert.equal(row.sequenceExists, true);
+  assert.equal(row.status, 'sequence');
+  assert.equal(row.exported, false);
+});
+
+test('controller: resetProject deletes managed sequences, clears local state and keeps exported MP4 files', async () => {
+  const appData = tmpDir('reset');
+  const lib = makeTempLibrary();
+  const exportsDir = tmpDir('reset-exp');
+  useCep(appData, { libraryDir: lib.dir, devLibraryDir: lib.dir, installedLibraryDir: lib.dir });
+  const data = {
+    meta: { generated_at: '2026-12-30T09:00:00+00:00' },
+    subjects: [{ key: 'tafsir', name: 'التفسير', book: 'كتاب تفسير آيات الأحكام' }],
+    days: [{ date: '2026-12-30', lessons: [{ subject: 'tafsir', no: 180, topic: 'درس', book: 'كتاب تفسير آيات الأحكام', reciter: null }] }]
+  };
+  const host = makeFakeHost();
+  const win = makeSandbox({ host, fetchJson: onlineFetch(data) });
+  win.Fajr.cep.chooseFolder = async () => exportsDir;
+  const ctrl = createController(win);
+  await ctrl.init();
+  await ctrl.chooseExportRoot();
+  await ctrl.setDate('2026-12-30');
+  const key = '2026-12-30|tafsir|180|a';
+  let snap = await ctrl.exportLesson(key);
+  const seqName = snap.rows[0].sequenceName;
+  const finalPath = snap.rows[0].exportPath;
+  assert.equal(fs.existsSync(finalPath), true);
+
+  snap = await ctrl.resetProject();
+  const resetCall = host.calls.find((c) => c.action === 'resetProject');
+  assert.ok(resetCall, 'resetProject called on the host');
+  assert.ok(resetCall.payload.sequenceNames.includes(seqName), 'managed sequence name is sent to the host');
+  assert.equal(resetCall.payload.titleTrack, 3);
+  assert.equal(host.sequences.some((s) => s.name === seqName), false, 'sequence removed from Premiere');
+  const row = snap.rows[0];
+  assert.equal(row.sequenceExists, false);
+  assert.equal(row.arranged, false);
+  assert.equal(row.exported, false);
+  assert.equal(row.sequenceMissing, false);
+  assert.equal(row.status, 'new');
+  assert.deepEqual(snap.lastReset.deletedSequences, [seqName]);
+  assert.equal(fs.existsSync(finalPath), true, 'exported MP4 is not deleted');
+  const stateFile = path.join(appData, 'state', cep.sha1('C:\\Projects\\Fajr\\Fajr.prproj') + '.json');
+  const st = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+  assert.deepEqual(st.applied, {});
+  assert.deepEqual(st.exported, {});
 });
 
 /* ------------------------------ manual ------------------------------- */
@@ -766,7 +957,7 @@ test('controller: prepare → arrange → export full flow with fake host/genera
   assert.equal(row.arranged, false);
   assert.equal(row.exported, false);
   assert.equal(row.error, '');
-  const thumbPath = path.join(appData, 'cache', 'thumbs-v2', '2026-12-30', 'التفسير_30-12-2026.png');
+  const thumbPath = path.join(appData, 'cache', 'thumbs-v3', '2026-12-30', row.thumbSig, 'التفسير_30-12-2026.png');
   assert.equal(row.thumbPath, thumbPath);
   assert.equal(fs.existsSync(thumbPath), true);
   assert.ok(row.thumbUrl.startsWith('file:///'));
@@ -777,7 +968,7 @@ test('controller: prepare → arrange → export full flow with fake host/genera
   assert.equal(genArgs.dateISO, '2026-12-30');
   // lesson has no book → the library subject's default book is passed (draws the subject's prebuilt plate)
   assert.equal(genArgs.bookTitle, 'كتاب التفسير');
-  assert.equal(genArgs.cacheDir, path.join(appData, 'cache', 'thumbs-v2', '2026-12-30'));
+  assert.equal(genArgs.cacheDir, path.dirname(thumbPath));
   const createCall = host.calls.find((c) => c.action === 'createSequence');
   assert.deepEqual(createCall.payload, {
     name: '20261230 تفسير 180',

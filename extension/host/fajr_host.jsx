@@ -19,8 +19,12 @@ var FajrHost = (function () {
     var HOST_VERSION = "1.0.0";
     var TICKS_PER_SECOND = 254016000000; /* 254016000000 ticks per second (Premiere Time base) */
     var MANAGED_TAGS = ["FM_INTRO", "FM_CARD_START", "FM_OVERLAY", "FM_CARD_END", "FM_OUTRO"];
-    var ACTION_NAMES = ["ping", "listSequences", "createSequence", "arrangeSequence", "exportSequence", "getSequenceSummary"];
-    var DEFAULT_BINS = { templates: "Fajr Montage Templates", clips: "Fajr Montage", assets: "Fajr Montage Assets" };
+    var ACTION_NAMES = ["ping", "listSequences", "createSequence", "arrangeSequence", "exportSequence", "getSequenceSummary", "resetProject"];
+    /* One managed root bin with three sub-bins. The root name is also the legacy clips
+   bin name, so an existing project reuses it as the master bin and its direct
+   children are migrated into the clips sub-bin. */
+var DEFAULT_BINS = { root: "Fajr Montage", templates: "Templates", clips: "Sequences", assets: "Assets" };
+var LEGACY_BINS = { clips: "Fajr Montage", templates: "Fajr Montage Templates", assets: "Fajr Montage Assets", importedTemplates: "Fajr Templates" };
     var MAX_TREE_ITEMS = 4000;
     var MAX_TREE_DEPTH = 12;
 
@@ -572,7 +576,7 @@ var FajrHost = (function () {
         return null;
     }
 
-    function findBin(project, parent, binName) {
+    function findChildBin(parent, binName) {
         if (!parent) { return null; }
         var kids = null;
         try { kids = parent.children; } catch (e) { kids = null; }
@@ -584,18 +588,127 @@ var FajrHost = (function () {
         return null;
     }
 
-    function getOrCreateBin(project, parent, binName) {
+    function findBin(project, parent, binName) {
+        return findChildBin(parent, binName);
+    }
+
+    function getOrCreateChildBin(project, parent, binName) {
         if (!parent) { throw new FajrError("BIN_FAILED", "Project root item is not available.", { bin: binName }); }
-        var existing = findBin(project, parent, binName);
+        var existing = findChildBin(parent, binName);
         if (existing) { return existing; }
         var b = null;
         try { b = parent.createBin(binName); } catch (e) { b = null; }
         if (!b) {
             /* Some builds return nothing but still create the bin; look again before failing. */
-            b = findBin(project, parent, binName);
+            b = findChildBin(parent, binName);
         }
         if (!b) { throw new FajrError("BIN_FAILED", "Could not create project bin.", { bin: binName }); }
         return b;
+    }
+
+    function getOrCreateBin(project, parent, binName) {
+        return getOrCreateChildBin(project, parent, binName);
+    }
+
+    function binCfg(bins) {
+        var b = (bins && typeof bins === "object") ? bins : {};
+        return {
+            root: trimStr(b.root) || DEFAULT_BINS.root,
+            clips: trimStr(b.clips) || DEFAULT_BINS.clips,
+            assets: trimStr(b.assets) || DEFAULT_BINS.assets,
+            templates: trimStr(b.templates) || DEFAULT_BINS.templates
+        };
+    }
+
+    function tryDeleteBin(bin, allowNonEmpty) {
+        if (!bin) { return false; }
+        if (!allowNonEmpty && collCount(bin.children) > 0) { return false; }
+        if (!hasMethod(bin, "deleteBin")) { return false; }
+        try {
+            var r = bin.deleteBin();
+            return !(r === false || r === -1);
+        } catch (e) { return false; }
+    }
+
+    function tryDeleteEmptyBin(bin) {
+        return tryDeleteBin(bin, false);
+    }
+
+    /* Names of every sequence item anywhere inside a bin tree. */
+    function collectBinSequenceNames(project, bin, out) {
+        if (!bin) { return out; }
+        var kids = null;
+        try { kids = bin.children; } catch (e) { kids = null; }
+        var n = collCount(kids);
+        for (var i = 0; i < n; i++) {
+            var c = collGet(kids, i);
+            if (!c) { continue; }
+            var t = itemTypeOf(c);
+            if (t === "BIN") { collectBinSequenceNames(project, c, out); continue; }
+            if (isSequenceItem(c)) {
+                var sq = sequenceForItem(project, c);
+                if (sq) { out.push(safeStr(sq.name)); }
+                else { out.push(safeStr(c.name)); }
+            }
+        }
+        return out;
+    }
+
+    /* Moves every non-bin child of src into dst (skipping bins and dst itself). */
+    function moveNonBinChildren(project, src, dst, warnings, label) {
+        if (!src || !dst || src === dst) { return 0; }
+        var kids = null;
+        try { kids = src.children; } catch (e) { kids = null; }
+        var n = collCount(kids);
+        var list = [];
+        var i;
+        for (i = 0; i < n; i++) {
+            var c = collGet(kids, i);
+            if (c && itemTypeOf(c) !== "BIN") { list.push(c); }
+        }
+        var moved = 0;
+        for (i = 0; i < list.length; i++) {
+            try {
+                if (hasMethod(list[i], "moveBin")) {
+                    var mv = list[i].moveBin(dst);
+                    if (mv === 0 || mv === true) { moved++; }
+                    else if (warnings) { warnings.push({ code: "BIN_MOVE_FAILED", message: "Item could not be moved into " + label + ".", details: { item: safeStr(list[i].name), bin: label, result: String(mv) } }); }
+                }
+            } catch (e2) {
+                if (warnings) { warnings.push({ code: "BIN_MOVE_FAILED", message: "Item could not be moved into " + label + ": " + safeErrMsg(e2), details: { item: safeStr(list[i].name), bin: label } }); }
+            }
+        }
+        return moved;
+    }
+
+    function migrateLegacyBin(project, legacyName, dst, warnings, keepName) {
+        if (!legacyName || legacyName === keepName) { return null; }
+        var old = findChildBin(project.rootItem, legacyName);
+        if (!old || old === dst) { return null; }
+        moveNonBinChildren(project, old, dst, warnings, safeStr(dst.name));
+        tryDeleteEmptyBin(old);
+        return old;
+    }
+
+    /* Ensures the single managed root bin and its sub-bins exist, migrating legacy
+       root-level bins and direct children of the old clips bin. */
+    function ensureManagedBins(project, binsRaw, warnings) {
+        var b = binCfg(binsRaw);
+        if (!project || !project.rootItem) { throw new FajrError("BIN_FAILED", "Project root item is not available.", null); }
+        var root = getOrCreateChildBin(project, project.rootItem, b.root);
+        var clips = getOrCreateChildBin(project, root, b.clips);
+        var assets = getOrCreateChildBin(project, root, b.assets);
+        var templates = getOrCreateChildBin(project, root, b.templates);
+        /* Legacy master was the clips bin: move its direct non-bin children into the clips sub-bin. */
+        moveNonBinChildren(project, root, clips, warnings, b.clips);
+        /* Legacy top-level bins. */
+        migrateLegacyBin(project, LEGACY_BINS.assets, assets, warnings, LEGACY_BINS.clips);
+        migrateLegacyBin(project, LEGACY_BINS.templates, templates, warnings, LEGACY_BINS.clips);
+        migrateLegacyBin(project, LEGACY_BINS.importedTemplates, templates, warnings, LEGACY_BINS.clips);
+        return {
+            cfg: b, root: root, clips: clips, assets: assets, templates: templates,
+            rootName: b.root, clipsName: b.clips, assetsName: b.assets, templatesName: b.templates
+        };
     }
 
     function binContainsSequence(bin, seq) {
@@ -655,13 +768,15 @@ var FajrHost = (function () {
         return String(v);
     }
 
-    function getOrImportMedia(project, path, binName) {
+    function getOrImportMedia(project, path, targetBin) {
         if (!path) { return { ok: false, reason: "missing-path" }; }
         var key = pathKey(path);
         var existing = findItemByMediaPath(project, key);
         if (existing) { return { ok: true, item: existing, reused: true }; }
         if (!fileOrFolderExists(path)) { return { ok: false, reason: "file-missing", path: path }; }
-        var bin = getOrCreateBin(project, project.rootItem, binName);
+        var bin = (targetBin && typeof targetBin === "object")
+            ? targetBin
+            : getOrCreateChildBin(project, project.rootItem, (targetBin ? String(targetBin) : DEFAULT_BINS.assets));
         var attempts = [];
         var lastError = null;
         var lastReturn = null;
@@ -1411,7 +1526,7 @@ var FajrHost = (function () {
         return result;
     }
 
-    function findTemplateSequence(project, templateName, ids, templatesBinName) {
+    function findTemplateSequence(project, templateName, ids, templatesBin) {
         var i;
         if (templateName) {
             var byName = findSequenceByName(project, templateName);
@@ -1431,7 +1546,9 @@ var FajrHost = (function () {
                templates bin holds other (or a single) template sequence */
             return null;
         }
-        var bin = findBin(project, project.rootItem, templatesBinName);
+        var bin = (templatesBin && typeof templatesBin === "object")
+            ? templatesBin
+            : findChildBin(project.rootItem, String(templatesBin || DEFAULT_BINS.templates));
         if (bin) {
             var kids = null;
             try { kids = bin.children; } catch (e2) { kids = null; }
@@ -1448,7 +1565,7 @@ var FajrHost = (function () {
             if (found.length > 1) {
                 var names = [];
                 for (i = 0; i < found.length; i++) { names.push(safeStr(found[i].name)); }
-                throw new FajrError("TEMPLATE_AMBIGUOUS", "Several template sequences exist in the templates bin; pass templateName to choose one.", { candidateNames: names, bin: templatesBinName });
+                throw new FajrError("TEMPLATE_AMBIGUOUS", "Several template sequences exist in the templates bin; pass templateName to choose one.", { candidateNames: names, bin: safeStr(bin && bin.name) });
             }
         }
         return null;
@@ -1486,8 +1603,9 @@ var FajrHost = (function () {
      * Known ids come from payload.templateSequenceIds, else the sibling sequences.json, else the name map in it.
      */
     function ensureTemplate(project, templatePath, templateName, payload, warnings) {
-        var bins = (payload && payload.bins && typeof payload.bins === "object") ? payload.bins : {};
-        var templatesBinName = bins.templates ? String(bins.templates) : DEFAULT_BINS.templates;
+        var managed = ensureManagedBins(project, (payload ? payload.bins : null), warnings);
+        var templatesBin = managed.templates;
+        var templatesBinName = managed.templatesName;
         var ids = [];
         var rawIds = payload ? payload.templateSequenceIds : undefined;
         var i;
@@ -1503,7 +1621,7 @@ var FajrHost = (function () {
             for (i = 0; i < sidecar.ids.length; i++) { if (indexOfStr(ids, sidecar.ids[i]) < 0) { ids.push(sidecar.ids[i]); } }
         }
 
-        var lookup = findTemplateSequence(project, templateName, ids, templatesBinName);
+        var lookup = findTemplateSequence(project, templateName, ids, templatesBin);
         if (lookup) {
             return { sequence: lookup, name: safeStr(lookup.name), sequenceId: safeStr(lookup.sequenceID), imported: false, importMode: null, sidecar: sidecar.path };
         }
@@ -1518,7 +1636,6 @@ var FajrHost = (function () {
         var attempts = [];
         var newSeq = null;
         var mode = null;
-        var templatesBin = null;
         var importedFresh = [];
 
         if (ids.length > 0 && hasMethod(project, "importSequences")) {
@@ -1533,7 +1650,6 @@ var FajrHost = (function () {
         }
 
         if (!newSeq && hasMethod(project, "importFiles")) {
-            templatesBin = getOrCreateBin(project, project.rootItem, templatesBinName);
             var before2 = snapshotSequences(project);
             var res2 = null;
             var err2 = null;
@@ -1558,7 +1674,10 @@ var FajrHost = (function () {
 
         /* every sequence that came in with the pack (all fps variants) is parked in the templates bin */
         try {
-            if (!templatesBin) { templatesBin = getOrCreateBin(project, project.rootItem, templatesBinName); }
+            /* importing a .prproj may also bring its own root-level bins; migrate them into the managed tree */
+            managed = ensureManagedBins(project, (payload ? payload.bins : null), warnings);
+            templatesBin = managed.templates;
+            templatesBinName = managed.templatesName;
             for (var fi = 0; fi < importedFresh.length; fi++) {
                 var fseq = importedFresh[fi];
                 if (!fseq || binContainsSequence(templatesBin, fseq)) { continue; }
@@ -1648,9 +1767,9 @@ var FajrHost = (function () {
         var name = reqString(payload, "name", "INVALID_PAYLOAD", "payload.name");
         var templatePath = (payload && typeof payload.templatePath === "string" && trimStr(payload.templatePath) !== "") ? trimStr(payload.templatePath) : null;
         var templateName = (payload && typeof payload.templateName === "string" && trimStr(payload.templateName) !== "") ? trimStr(payload.templateName) : null;
-        var bins = (payload && payload.bins && typeof payload.bins === "object") ? payload.bins : {};
-        var clipsBinName = bins.clips ? String(bins.clips) : DEFAULT_BINS.clips;
         var warnings = [];
+        var managed = ensureManagedBins(project, (payload ? payload.bins : null), warnings);
+        var clipsBinName = managed.clipsName;
 
         if (templateName && name === templateName) {
             throw new FajrError("NAME_CONFLICT_TEMPLATE", "The new sequence name must differ from the template sequence name.", { name: name, templateName: templateName });
@@ -1738,7 +1857,9 @@ var FajrHost = (function () {
 
         var binName = null;
         try {
-            var bin = getOrCreateBin(project, project.rootItem, clipsBinName);
+            /* the template import may have re-created the tree; resolve the clips sub-bin again */
+            managed = ensureManagedBins(project, (payload ? payload.bins : null), warnings);
+            var bin = managed.clips;
             binName = clipsBinName;
             var mv = newSeq.projectItem ? newSeq.projectItem.moveBin(bin) : -1;
             if (mv !== 0 && mv !== true) {
@@ -2019,8 +2140,8 @@ var FajrHost = (function () {
 
         /* ---- 2. assets ---- */
         var assets = (payload.assets && typeof payload.assets === "object") ? payload.assets : {};
-        var bins = (payload.bins && typeof payload.bins === "object") ? payload.bins : {};
-        var assetsBinName = bins.assets ? String(bins.assets) : DEFAULT_BINS.assets;
+        var managed = ensureManagedBins(project, (payload.bins && typeof payload.bins === "object") ? payload.bins : null, warnings);
+        var assetsBinName = managed.assetsName;
         var subject = (payload.subject === undefined || payload.subject === null) ? null : String(payload.subject);
 
         var assetSpecs = [
@@ -2035,7 +2156,7 @@ var FajrHost = (function () {
         for (ai = 0; ai < assetSpecs.length; ai++) {
             var spec = assetSpecs[ai];
             var apath = reqString(assets, spec.key, "INVALID_PAYLOAD", "assets." + spec.key);
-            var imp = getOrImportMedia(project, apath, assetsBinName);
+            var imp = getOrImportMedia(project, apath, managed.assets);
             if (!imp.ok) {
                 var code = (imp.reason === "file-missing") ? "ASSET_MISSING" : "ASSET_IMPORT_FAILED";
                 throw new FajrError(code, "Asset '" + spec.label + "' could not be imported (" + imp.reason + ").", {
@@ -2498,6 +2619,86 @@ var FajrHost = (function () {
     }
 
     /* ------------------------------------------------------------- *
+     *  Action: resetProject                                          *
+     * ------------------------------------------------------------- */
+
+    /* Removes the sequences and bins created by Fajr Montage from the open project.
+       Deletes only sequences listed in payload.sequenceNames (or arranged sequences that
+       carry the managed FM_INTRO marker when no list is supplied), then deletes the
+       managed root bin when it becomes empty. Exported MP4 files are never touched. */
+    function actionResetProject(payload) {
+        var project = requireProject();
+        var titleTrack = 3;
+        try { titleTrack = trackIndexFrom(payload, "titleTrack", 3, 9999, "titleTrack"); } catch (e0) { titleTrack = 3; }
+        if (titleTrack < 0) { titleTrack = 3; }
+        var wanted = {};
+        var rawNames = payload ? payload.sequenceNames : null;
+        var hasList = isArray(rawNames);
+        if (hasList) {
+            for (var wi = 0; wi < rawNames.length; wi++) {
+                var wn = trimStr(safeStr(rawNames[wi]));
+                if (wn !== "") { wanted[wn] = true; }
+            }
+        }
+        /* Everything inside the managed root bin (lesson sequences, template sequences)
+           belongs to the tool and is cleared by a reset. */
+        var cfg = binCfg(payload ? payload.bins : null);
+        var managedRoot = findChildBin(project.rootItem, cfg.root);
+        if (managedRoot) {
+            var inTree = collectBinSequenceNames(project, managedRoot, []);
+            for (var ti = 0; ti < inTree.length; ti++) { wanted[inTree[ti]] = true; }
+            hasList = true;
+        }
+        var deleted = [];
+        var skipped = [];
+        var warnings = [];
+        var seqs = null;
+        try { seqs = project.sequences; } catch (e1) { seqs = null; }
+        var n = collCount(seqs);
+        var list = [];
+        var i;
+        for (i = 0; i < n; i++) {
+            var s = collGet(seqs, i);
+            if (s) { list.push(s); }
+        }
+        for (i = 0; i < list.length; i++) {
+            var seq = list[i];
+            var name = safeStr(seq.name);
+            var isManagedIntro = titleTrackIntroState(seq, titleTrack);
+            var shouldDelete = (hasList && hasOwn(wanted, name)) || (!hasList && isManagedIntro) || isManagedIntro;
+            if (!shouldDelete) { continue; }
+            if (name.indexOf("_FM_TPL_") === 0) {
+                skipped.push({ name: name, reason: "template" });
+                continue;
+            }
+            var ok = false;
+            var delErr = null;
+            try {
+                if (hasMethod(project, "deleteSequence")) { ok = project.deleteSequence(seq) !== false; }
+            } catch (e2) { delErr = safeErrMsg(e2); }
+            if (ok) { deleted.push(name); }
+            else {
+                skipped.push({ name: name, reason: delErr || "delete-failed" });
+                warnings.push({ code: "SEQUENCE_DELETE_FAILED", message: "Sequence could not be deleted: " + name + (delErr ? " (" + delErr + ")" : ""), details: { sequence: name } });
+            }
+        }
+        var deletedBins = [];
+        managedRoot = findChildBin(project.rootItem, cfg.root);
+        if (managedRoot) {
+            /* Delete the managed root bin together with its remaining media/items. */
+            if (tryDeleteBin(managedRoot, true)) { deletedBins.push(cfg.root); }
+            else { warnings.push({ code: "BIN_DELETE_FAILED", message: "Managed root bin could not be deleted: " + cfg.root, details: { bin: cfg.root } }); }
+        }
+        return {
+            deletedSequences: deleted,
+            skippedSequences: skipped,
+            deletedBins: deletedBins,
+            remainingSequences: (function () { try { return collCount(project.sequences); } catch (e3) { return 0; } })(),
+            warnings: warnings
+        };
+    }
+
+    /* ------------------------------------------------------------- *
      *  Dispatch & transport                                          *
      * ------------------------------------------------------------- */
 
@@ -2507,7 +2708,8 @@ var FajrHost = (function () {
         createSequence: actionCreateSequence,
         arrangeSequence: actionArrangeSequence,
         exportSequence: actionExportSequence,
-        getSequenceSummary: actionGetSequenceSummary
+        getSequenceSummary: actionGetSequenceSummary,
+        resetProject: actionResetProject
     };
 
     function dispatch(req) {

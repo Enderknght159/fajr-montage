@@ -127,6 +127,12 @@
       "fatwas": 170
     }
   },
+  "bins": {
+    "root": "Fajr Montage",
+    "clips": "Sequences",
+    "assets": "Assets",
+    "templates": "Templates"
+  },
   "exportPreset": {
     "path": "library/presets/default.epr",
     "status": "ready",

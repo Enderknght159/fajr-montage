@@ -469,6 +469,18 @@ button { cursor: pointer; }
   background: var(--cream-2);
 }
 
+.settings__danger {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs);
+  margin-top: var(--space-2xs);
+  padding-top: var(--space-xs);
+  border-top: 1px solid var(--line);
+}
+
+.settings__danger .hint { flex: 1 1 180px; margin: 0; }
+
 .add { padding: 0 var(--space-md) var(--space-lg); }
 
 .add__summary { list-style: none; }
